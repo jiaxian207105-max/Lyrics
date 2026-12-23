@@ -451,14 +451,14 @@ fun AppleMusicIosClassicBackground(
             .fillMaxSize()
             .background(baseColor)
     ) {
-        // Layer 1 (bottom-most ONLY): blurred album cover capped strictly at MAX 0.35 opacity!
+        // Layer 1: vivid blurred album cover clearly visible beneath flowing color blobs
         prevCoverImage?.takeIf { fadeOut > 0.01f }?.let { oldBmp ->
             Image(
                 bitmap = oldBmp,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 colorFilter = reactiveFilter,
-                alpha = (fadeOut * 0.35f).coerceAtMost(0.35f),
+                alpha = (fadeOut * 0.58f).coerceAtMost(0.58f),
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
@@ -476,7 +476,7 @@ fun AppleMusicIosClassicBackground(
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 colorFilter = reactiveFilter,
-                alpha = (fadeIn * 0.35f).coerceAtMost(0.35f),
+                alpha = (fadeIn * 0.58f).coerceAtMost(0.58f),
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
@@ -622,22 +622,18 @@ fun AppleMusicIosClassicBackground(
                 radius = glowRadius,
                 blendMode = BlendMode.Screen
             )
-
-            // Clean minimal ambient vignette only (zero dark/brown veil — vivid album colors shine!)
-            val outerVignetteAlpha = (if (isCompactPip) 0.06f else 0.08f) - effectiveBeat * 0.04f
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        Color.Black.copy(alpha = (outerVignetteAlpha * 0.35f).coerceIn(0f, 0.04f)),
-                        Color.Black.copy(alpha = outerVignetteAlpha.coerceIn(0f, 0.09f))
-                    ),
-                    center = Offset(w * 0.5f, h * 0.46f),
-                    radius = maxDim * (0.82f + effectiveBeat * 0.18f)
-                )
-            )
+            // Zero black/dark-brown scrim — let dominant & vibrant cover colors shine naturally
         }
     }
+}
+
+/**
+ * Public cover-palette helper returning [baseDeep, dominant, vibrant, complementary, accent]
+ * for WYSIWYG Home & Detail preview cards so they always reflect real album colors.
+ */
+fun extractCoverAccentColors(bitmap: Bitmap?): List<Color> {
+    val p = extractAlbumFiveColorPalette(bitmap)
+    return listOf(p.baseDeep, p.color1, p.color2, p.color3, p.color4)
 }
 
 /**
@@ -735,12 +731,12 @@ private fun extractAlbumFiveColorPalette(bitmap: Bitmap?): FlowingAlbumPalette {
         }?.let(::avgOfBin) ?: shiftHue(rawDom, -55f)
 
         FlowingAlbumPalette(
-            baseDeep = tuneColorRich(rawDom, satBoost = 1.45f, minSat = 0.45f, maxSat = 0.85f, minVal = 0.12f, maxVal = 0.24f),
-            color1 = tuneColorRich(rawDom, satBoost = 1.65f, minSat = 0.56f, maxSat = 0.96f, minVal = 0.46f, maxVal = 0.82f),
-            color2 = tuneColorRich(bestVibrantColor, satBoost = 1.72f, minSat = 0.64f, maxSat = 0.98f, minVal = 0.54f, maxVal = 0.90f),
-            color3 = tuneColorRich(rawThird, satBoost = 1.52f, minSat = 0.48f, maxSat = 0.90f, minVal = 0.42f, maxVal = 0.78f),
-            color4 = tuneColorRich(rawFourth, satBoost = 1.48f, minSat = 0.46f, maxSat = 0.88f, minVal = 0.40f, maxVal = 0.76f),
-            shadowAnchor = tuneColorRich(rawThird, satBoost = 1.38f, minSat = 0.42f, maxSat = 0.82f, minVal = 0.18f, maxVal = 0.36f)
+            baseDeep = tuneColorRich(rawDom, satBoost = 1.48f, minSat = 0.48f, maxSat = 0.88f, minVal = 0.20f, maxVal = 0.36f),
+            color1 = tuneColorRich(rawDom, satBoost = 1.65f, minSat = 0.56f, maxSat = 0.96f, minVal = 0.48f, maxVal = 0.84f),
+            color2 = tuneColorRich(bestVibrantColor, satBoost = 1.72f, minSat = 0.64f, maxSat = 0.98f, minVal = 0.56f, maxVal = 0.92f),
+            color3 = tuneColorRich(rawThird, satBoost = 1.52f, minSat = 0.48f, maxSat = 0.90f, minVal = 0.44f, maxVal = 0.80f),
+            color4 = tuneColorRich(rawFourth, satBoost = 1.48f, minSat = 0.46f, maxSat = 0.88f, minVal = 0.42f, maxVal = 0.78f),
+            shadowAnchor = tuneColorRich(rawThird, satBoost = 1.40f, minSat = 0.44f, maxSat = 0.84f, minVal = 0.24f, maxVal = 0.42f)
         )
     }.getOrDefault(defaultPalette)
 }

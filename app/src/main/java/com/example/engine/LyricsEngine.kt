@@ -198,6 +198,9 @@ class LyricsEngine(
     private var spotifyCommandNoticeCallback: ((String) -> Unit)? = null
 
     private var onSurfaceSync: ((LyricsPlaybackState) -> Unit)? = null
+    private var onNotificationTickSync: ((LyricsPlaybackState) -> Unit)? = null
+    private var autoCloseJob: Job? = null
+    private var lastNotifWordTickElapsedMs: Long = 0L
     private var lastNotifiedLineIndex: Int = Int.MIN_VALUE
     private var lastNotifiedTitle: String? = null
     private var lastNotifiedPlaying: Boolean? = null
@@ -1539,6 +1542,35 @@ class LyricsEngine(
         return result
     }
 
+    fun registerNotificationTickCallback(callback: ((LyricsPlaybackState) -> Unit)?) {
+        onNotificationTickSync = callback
+    }
+
+    private fun scheduleOrCancelAutoClose(state: LyricsPlaybackState) {
+        if (state.isPlaying) {
+            autoCloseJob?.cancel()
+            autoCloseJob = null
+            if (state.preferences.liveActivityAutoStart && !state.preferences.liveNotificationEnabled) {
+                setLiveNotificationEnabled(true)
+            }
+            return
+        }
+        val delayMs = state.preferences.autoCloseMode.delayMs
+        if (!state.preferences.liveNotificationEnabled || delayMs <= 0L) {
+            autoCloseJob?.cancel()
+            autoCloseJob = null
+            return
+        }
+        if (autoCloseJob?.isActive == true) return
+        autoCloseJob = scope.launch {
+            delay(delayMs)
+            val latest = _state.value
+            if (!latest.isPlaying && latest.preferences.liveNotificationEnabled && latest.preferences.autoCloseMode.delayMs > 0L) {
+                setLiveNotificationEnabled(false)
+            }
+        }
+    }
+
     private fun dispatchSurfaceSyncIfNeeded(force: Boolean) {
         val s = _state.value
         val changed = force ||
@@ -1554,7 +1586,20 @@ class LyricsEngine(
             lastNotifiedPlaying = s.isPlaying
             lastNotifiedCoverVersion = s.coverVersion
             lastNotifiedPrefs = s.preferences
+            lastNotifWordTickElapsedMs = SystemClock.elapsedRealtime()
+            scheduleOrCancelAutoClose(s)
             onSurfaceSync?.invoke(s)
+        } else if (
+            s.isPlaying &&
+            s.preferences.liveNotificationEnabled &&
+            s.preferences.wordByWordEnabled &&
+            s.currentLine?.syllables?.isNotEmpty() == true
+        ) {
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastNotifWordTickElapsedMs >= 280L) {
+                lastNotifWordTickElapsedMs = now
+                onNotificationTickSync?.invoke(s)
+            }
         }
     }
 }

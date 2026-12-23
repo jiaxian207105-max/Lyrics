@@ -11,7 +11,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
     <application
-        android:name=".LyricFlowApp"
+        android:name="com.example.LyricFlowApp"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
@@ -22,7 +22,7 @@
         android:theme="@style/Theme.MyApplication">
 
         <activity
-            android:name=".MainActivity"
+            android:name="com.example.MainActivity"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
             android:exported="true"
             android:label="@string/app_name"
@@ -44,11 +44,11 @@
             </intent-filter>
         </activity>
 
-        <!-- Home Screen Synced Lyrics Widget (Standard 4x2, resizable 2x1–5x5) -->
+        <!-- Widget 1: Synced Lyrics Widget -->
         <receiver
-            android:name=".widget.LyricsAppWidgetProvider"
+            android:name="com.example.widget.LyricsAppWidgetProvider"
             android:exported="false"
-            android:label="@string/widget_label_standard">
+            android:label="@string/widget_label_lyrics">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -57,35 +57,35 @@
                 android:resource="@xml/lyrics_widget_info" />
         </receiver>
 
-        <!-- Home Screen Synced Lyrics Widget (Compact 4x1 Bar, resizable 2x1–5x2) -->
+        <!-- Widget 2: Vinyl Turntable Widget -->
         <receiver
-            android:name=".widget.LyricsBarWidgetProvider"
+            android:name="com.example.widget.VinylWidgetProvider"
             android:exported="false"
-            android:label="@string/widget_label_bar">
+            android:label="@string/widget_label_vinyl">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
-                android:resource="@xml/lyrics_widget_bar_info" />
+                android:resource="@xml/lyrics_widget_vinyl_info" />
         </receiver>
 
-        <!-- Home Screen Synced Lyrics Widget (Large 4x4 Stage, resizable 3x2–5x5) -->
+        <!-- Widget 3: Playback Control Widget -->
         <receiver
-            android:name=".widget.LyricsLargeWidgetProvider"
+            android:name="com.example.widget.PlaybackControlWidgetProvider"
             android:exported="false"
-            android:label="@string/widget_label_large">
+            android:label="@string/widget_label_control">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
-                android:resource="@xml/lyrics_widget_large_info" />
+                android:resource="@xml/lyrics_widget_control_info" />
         </receiver>
 
         <!-- Unified Playback Control Receiver for Widget, Live Notification, and PiP -->
         <receiver
-            android:name=".service.LiveLyricsControlReceiver"
+            android:name="com.example.service.LiveLyricsControlReceiver"
             android:exported="false">
             <intent-filter>
                 <action android:name="com.example.action.LYRIC_PLAY_PAUSE" />
@@ -97,14 +97,14 @@
 
         <!-- Live Notification Foreground Service -->
         <service
-            android:name=".service.LiveLyricsService"
+            android:name="com.example.service.LiveLyricsService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
-        <!-- System Music Player MediaSession Listener (Optional Auto-Sync) -->
+        <!-- System Music Player MediaSession Listener (must be exported=true with BIND_NOTIFICATION_LISTENER_SERVICE) -->
         <service
-            android:name=".service.LyricsNotificationListenerService"
-            android:exported="false"
+            android:name="com.example.service.LyricsNotificationListenerService"
+            android:exported="true"
             android:label="@string/app_name"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>

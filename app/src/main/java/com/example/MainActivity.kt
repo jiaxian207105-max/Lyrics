@@ -71,8 +71,11 @@ import com.example.ui.components.AppleMusicIosClassicBackground
 import com.example.ui.components.NowPlayingMiniBar
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibrarySearchScreen
+import com.example.ui.screens.LiveActivityDetailScreen
 import com.example.ui.screens.LyricsStageScreen
+import com.example.ui.screens.PipDetailScreen
 import com.example.ui.screens.PipLyricsScreen
+import com.example.ui.screens.WidgetDetailScreen
 import com.example.ui.theme.LyricFlowTheme
 import com.example.widget.LyricsAppWidgetProvider
 import com.example.widget.WidgetSizeTemplate
@@ -228,7 +231,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun handlePinWidget(template: WidgetSizeTemplate = WidgetSizeTemplate.STANDARD_4X2) {
+    private fun handlePinWidget(template: WidgetSizeTemplate = WidgetSizeTemplate.VINYL_WIDGET) {
         val pinned = LyricsAppWidgetProvider.requestPinWidget(this, template)
         if (pinned) {
             viewModel.showMessage(getString(R.string.widget_pin_success))
@@ -487,29 +490,7 @@ private fun MainAppShell(
         val density = LocalDensity.current
         val stageSlideOffsetPx = with(density) { (maxHeight * 0.24f).toPx() }
 
-        // SINGLE shared vivid flowing album background across the entire app (no dual-canvas lag!)
-        AppleMusicIosClassicBackground(
-            coverBitmap = playbackState.coverArtBitmap,
-            coverVersion = playbackState.coverVersion,
-            isPlaying = playbackState.isPlaying,
-            isCompactPip = false,
-            beatEnergy = beatEnergy,
-            beatValue = beatValue,
-            bassEnergy = bassEnergy,
-            pulseEnabled = playbackState.preferences.audioPulseEnabled,
-            pulseIntensity = playbackState.preferences.audioPulseIntensity,
-            flowStrength = playbackState.preferences.flowStrength,
-            hasLiveMicSignal = hasLiveMicSignal,
-            playbackPositionMs = playbackState.effectivePositionMs,
-            lyricLines = doc?.lines.orEmpty(),
-            trackKey = "${doc?.id}_${doc?.title}_${doc?.artist}",
-            backgroundStyle = playbackState.preferences.stageBackgroundStyle,
-            isTransitioning = isStageTransitioning,
-            onBeatValueUpdated = { liveRenderedBeatValue = it },
-            modifier = Modifier.fillMaxSize()
-        )
-
-        // Base layer: Home / Library with persistent NowPlayingMiniBar safely above navigation/gesture bar
+        // Base layer: Pure-black Home / Library / Feature Detail screens with persistent NowPlayingMiniBar
         if (showBaseLayer) {
             val baseAlpha = when {
                 !showLyricsStage -> (1f - stageProgress * 1.45f).coerceIn(0f, 1f)
@@ -518,7 +499,7 @@ private fun MainAppShell(
             }
             val baseScale = 1f - ((1f - baseAlpha) * 0.04f)
             Scaffold(
-                containerColor = Color.Transparent,
+                containerColor = Color.Black,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 snackbarHost = {
                     SnackbarHost(
@@ -555,139 +536,192 @@ private fun MainAppShell(
                         .statusBarsPadding()
                         .padding(innerPadding)
                 ) {
-                    if (subScreen == "library") {
-                        Column(modifier = Modifier.fillMaxSize()) {
-                            SubScreenTopBar(
-                                title = "搜尋曲庫",
-                                onBack = { subScreen = "home" },
-                                testTag = "library_back_button"
-                            )
-                            LibrarySearchScreen(
-                                currentTrackId = playbackState.document?.id,
-                                libraryTracks = libraryTracks,
-                                selectedProvider = selectedProvider,
-                                searchState = searchState,
-                                downloadingCandidateId = downloadingCandidateId,
-                                prefs = playbackState.preferences,
-                                fetchLogs = fetchLogs,
-                                onSelectProvider = viewModel::selectProviderFilter,
-                                onSearch = viewModel::searchOnlineLyrics,
-                                onClearSearch = viewModel::clearSearch,
-                                onSelectOnlineCandidate = { candidate ->
-                                    viewModel.downloadAndPlayCandidate(candidate) {
+                    when (subScreen) {
+                        "library" -> {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                SubScreenTopBar(
+                                    title = "搜尋曲庫",
+                                    onBack = { subScreen = "home" },
+                                    testTag = "library_back_button"
+                                )
+                                LibrarySearchScreen(
+                                    currentTrackId = playbackState.document?.id,
+                                    libraryTracks = libraryTracks,
+                                    selectedProvider = selectedProvider,
+                                    searchState = searchState,
+                                    downloadingCandidateId = downloadingCandidateId,
+                                    prefs = playbackState.preferences,
+                                    fetchLogs = fetchLogs,
+                                    onSelectProvider = viewModel::selectProviderFilter,
+                                    onSearch = viewModel::searchOnlineLyrics,
+                                    onClearSearch = viewModel::clearSearch,
+                                    onSelectOnlineCandidate = { candidate ->
+                                        viewModel.downloadAndPlayCandidate(candidate) {
+                                            stageDragReveal = 0f
+                                            showLyricsStage = true
+                                        }
+                                    },
+                                    onSelectCachedTrack = { entity ->
+                                        viewModel.playCachedTrack(entity)
                                         stageDragReveal = 0f
                                         showLyricsStage = true
-                                    }
-                                },
-                                onSelectCachedTrack = { entity ->
-                                    viewModel.playCachedTrack(entity)
-                                    stageDragReveal = 0f
-                                    showLyricsStage = true
-                                },
-                                onDeleteTrack = viewModel::deleteTrack,
-                                onDeleteTracks = viewModel::deleteTracks,
-                                onPickLrcFile = {
-                                    lrcFilePickerLauncher.launch(arrayOf("text/*", "application/octet-stream", "application/xml"))
-                                },
-                                onSaveCustomLrc = { id, title, artist, raw ->
-                                    viewModel.saveCustomLrc(id, title, artist, raw)
-                                    stageDragReveal = 0f
-                                    showLyricsStage = true
-                                },
-                                onSaveProviderTokens = viewModel::saveProviderTokens,
-                                onVerifyAppleMusicToken = viewModel::verifyAppleMusicToken,
-                                onSourceConfigsChange = viewModel::setSourceConfigs,
-                                onSelectionStrategyChange = viewModel::setSelectionStrategy,
-                                onMinMatchLevelChange = viewModel::setMinMatchLevel,
-                                onPreferredMatchLevelChange = viewModel::setPreferredMatchLevel,
-                                onUnavailableActionChange = viewModel::setUnavailableAction,
-                                onPreferWordByWordChange = viewModel::setPreferWordByWordLyrics,
-                                onWordByWordDisplayChange = viewModel::setWordByWordEnabled,
-                                modifier = Modifier.weight(1f)
+                                    },
+                                    onDeleteTrack = viewModel::deleteTrack,
+                                    onDeleteTracks = viewModel::deleteTracks,
+                                    onPickLrcFile = {
+                                        lrcFilePickerLauncher.launch(arrayOf("text/*", "application/octet-stream", "application/xml"))
+                                    },
+                                    onSaveCustomLrc = { id, title, artist, raw ->
+                                        viewModel.saveCustomLrc(id, title, artist, raw)
+                                        stageDragReveal = 0f
+                                        showLyricsStage = true
+                                    },
+                                    onSaveProviderTokens = viewModel::saveProviderTokens,
+                                    onVerifyAppleMusicToken = viewModel::verifyAppleMusicToken,
+                                    onSourceConfigsChange = viewModel::setSourceConfigs,
+                                    onSelectionStrategyChange = viewModel::setSelectionStrategy,
+                                    onMinMatchLevelChange = viewModel::setMinMatchLevel,
+                                    onPreferredMatchLevelChange = viewModel::setPreferredMatchLevel,
+                                    onUnavailableActionChange = viewModel::setUnavailableAction,
+                                    onPreferWordByWordChange = viewModel::setPreferWordByWordLyrics,
+                                    onWordByWordDisplayChange = viewModel::setWordByWordEnabled,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+
+                        "detail_live" -> {
+                            LiveActivityDetailScreen(
+                                state = playbackState,
+                                onBack = { subScreen = "home" },
+                                onToggleLiveNotification = { enabled -> requestToggleLiveNotification(enabled) },
+                                onNotificationStyleModeChange = viewModel::setNotificationStyleMode,
+                                onShowTranslationChange = viewModel::setShowTranslation,
+                                onIslandShowTranslationChange = viewModel::setIslandShowTranslation,
+                                onShowProgressInNotifChange = viewModel::setShowProgressInNotification,
+                                onLiveActivityAutoStartChange = viewModel::setLiveActivityAutoStart,
+                                onAutoCloseModeChange = viewModel::setAutoCloseMode
                             )
                         }
-                    } else {
-                        HomeScreen(
-                            state = playbackState,
-                            beatEnergy = beatEnergy,
-                            surfaceStatus = surfaceStatus,
-                            isAudioPulseListening = isAudioPulseListening,
-                            hasLiveMicSignal = hasLiveMicSignal,
-                            captureStatusText = captureStatusText,
-                            fetchLogs = fetchLogs,
-                            hasActiveMediaProjection = isAudioPulseListening,
-                            onRefreshPlaybackAndLyrics = viewModel::refreshCurrentPlaybackAndLyrics,
-                            onToggleLiveNotification = { enabled -> requestToggleLiveNotification(enabled) },
-                            onNotificationStyleModeChange = viewModel::setNotificationStyleMode,
-                            onToggleShowTranslation = viewModel::setShowTranslation,
-                            onToggleShowProgressInNotif = viewModel::setShowProgressInNotification,
-                            onEnterPip = onLaunchPip,
-                            onPipStyleModeChange = viewModel::setPipStyleMode,
-                            onPipSecondLineModeChange = viewModel::setPipSecondLineMode,
-                            onPipTextAlignChange = viewModel::setPipTextAlign,
-                            onPipFontSizeChange = viewModel::setPipFontSize,
-                            onPipBgDimOpacityChange = viewModel::setPipBgDimOpacity,
-                            onPipCornerRadiusChange = viewModel::setPipCornerRadiusDp,
-                            onWidgetLayoutPresetChange = viewModel::setWidgetLayoutPreset,
-                            onWidgetShowSecondLineChange = viewModel::setWidgetShowSecondLine,
-                            onWidgetShowTranslationChange = viewModel::setWidgetShowTranslation,
-                            onPinWidget = onPinWidget,
-                            onOpenStage = {
-                                stageDragReveal = 0f
-                                showLyricsStage = true
-                            },
-                            onOpenLibrary = { subScreen = "library" },
-                            onToggleAudioPulse = {
-                                requestToggleAudioPulse(!playbackState.preferences.audioPulseEnabled)
-                            },
-                            onAudioPulseIntensityChange = viewModel::setAudioPulseIntensity,
-                            onFlowStrengthChange = viewModel::setFlowStrength,
-                            onStageAnchorChange = viewModel::setStageAnchorFraction,
-                            onChineseModeChange = viewModel::setChineseMode,
-                            onTranslationDisplayModeChange = viewModel::setTranslationDisplayMode,
-                            onTranslationTargetLangChange = viewModel::setTranslationTargetLang,
-                            onPlaybackSourceModeChange = viewModel::setPlaybackSourceMode,
-                            onSourceConfigsChange = viewModel::setSourceConfigs,
-                            onPreferWordByWordChange = viewModel::setPreferWordByWordLyrics,
-                            onWordByWordDisplayChange = viewModel::setWordByWordEnabled,
-                            onStageFontSizeChange = viewModel::setStageFontSize,
-                            onStageTextAlignChange = viewModel::setStageTextAlign,
-                            onStageLineSpacingChange = viewModel::setStageLineSpacing,
-                            onStageBgDimOpacityChange = viewModel::setStageBgDimOpacity,
-                            onStageShowPronunciationChange = viewModel::setStageShowPronunciation,
-                            onForceRefetch = viewModel::forceRefetchCurrentTrack,
-                            onClearCache = viewModel::clearLyricsCache,
-                            onClearAutoCacheOnly = viewModel::clearAutoCacheOnly,
-                            onRequestMediaAudioCapture = { requestVisualizerRhythm() },
-                            onStopMediaAudioCapture = { viewModel.stopVisualizerRhythm() },
-                            onAdjustGlobalLyricDelayMs = viewModel::adjustGlobalLyricDelayMs,
-                            onFuzzyMatchChange = viewModel::setFuzzyMatchEnabled,
-                            onLiveActivityAutoStartChange = viewModel::setLiveActivityAutoStart,
-                            onDefaultFullscreenStageChange = viewModel::setDefaultFullscreenStage,
-                            onIslandWidthModeChange = viewModel::setIslandWidthMode,
-                            onIslandFontSizeModeChange = viewModel::setIslandFontSizeMode,
-                            onIslandUseCoverColorChange = viewModel::setIslandUseCoverColor,
-                            onIslandShowTranslationChange = viewModel::setIslandShowTranslation,
-                            onShowRefreshButtonOnStageChange = viewModel::setShowRefreshButtonOnStage,
-                            onAutoCloseModeChange = viewModel::setAutoCloseMode,
-                            onStageFontPresetChange = viewModel::setStageFontPreset,
-                            onImportCustomFont = launchFontPicker,
-                            onClearCustomFont = viewModel::clearCustomFont,
-                            onStageFontWeightChange = viewModel::setStageFontWeightValue,
-                            onStageLetterSpacingChange = viewModel::setStageLetterSpacingEm,
-                            onStageLineHeightChange = viewModel::setStageLineHeightMultiplier,
-                            onSpotifyClientIdChange = viewModel::setSpotifyClientId,
-                            onConnectSpotify = onLaunchSpotifyAuth,
-                            onDisconnectSpotify = viewModel::disconnectSpotify,
-                            onCopyTextMessage = viewModel::showMessage,
-                            liveBeatValue = liveRenderedBeatValue
-                        )
+
+                        "detail_widget" -> {
+                            WidgetDetailScreen(
+                                state = playbackState,
+                                activeWidgetCount = surfaceStatus.activeWidgetCount,
+                                onBack = { subScreen = "home" },
+                                onTogglePlayPause = viewModel::togglePlayPause,
+                                onPrevTrack = viewModel::previousTrack,
+                                onNextTrack = viewModel::nextTrack,
+                                onSyncWidgetNow = viewModel::syncWidgetNow,
+                                onPinWidget = onPinWidget,
+                                onWidgetLayoutPresetChange = viewModel::setWidgetLayoutPreset,
+                                onWidgetThemeChange = viewModel::setWidgetTheme,
+                                onWidgetShowHeaderChange = viewModel::setWidgetShowHeader,
+                                onWidgetShowControlsChange = viewModel::setWidgetShowControls,
+                                onWidgetShowSecondLineChange = viewModel::setWidgetShowSecondLine,
+                                onWidgetShowTranslationChange = viewModel::setWidgetShowTranslation,
+                                onWidgetFontSizeChange = viewModel::setWidgetFontSize,
+                                onWidgetTextAlignChange = viewModel::setWidgetTextAlign,
+                                onWidgetBgOpacityChange = viewModel::setWidgetBgOpacity,
+                                onWidgetCornerRadiusChange = viewModel::setWidgetCornerRadius,
+                                onWidgetAccentColorChange = viewModel::setWidgetAccentColor
+                            )
+                        }
+
+                        "detail_pip" -> {
+                            PipDetailScreen(
+                                state = playbackState,
+                                beatEnergy = beatEnergy,
+                                onBack = { subScreen = "home" },
+                                onEnterPip = onLaunchPip,
+                                onPipStyleModeChange = viewModel::setPipStyleMode,
+                                onPipSecondLineModeChange = viewModel::setPipSecondLineMode,
+                                onPipTextAlignChange = viewModel::setPipTextAlign,
+                                onPipFontSizeChange = viewModel::setPipFontSize,
+                                onPipBgDimOpacityChange = viewModel::setPipBgDimOpacity,
+                                onPipCornerRadiusChange = viewModel::setPipCornerRadiusDp,
+                                onPipAccentColorChange = viewModel::setPipAccentColor,
+                                onPipWordByWordChange = viewModel::setPipWordByWord,
+                                onAutoEnterPipChange = viewModel::setAutoEnterPip,
+                                onPipShowBackgroundChange = viewModel::setPipShowBackground
+                            )
+                        }
+
+                        else -> {
+                            HomeScreen(
+                                state = playbackState,
+                                beatEnergy = beatEnergy,
+                                surfaceStatus = surfaceStatus,
+                                isAudioPulseListening = isAudioPulseListening,
+                                hasLiveMicSignal = hasLiveMicSignal,
+                                captureStatusText = captureStatusText,
+                                fetchLogs = fetchLogs,
+                                isVisualizerActive = isAudioPulseListening,
+                                onRefreshPlaybackAndLyrics = viewModel::refreshCurrentPlaybackAndLyrics,
+                                onToggleLiveNotification = { enabled -> requestToggleLiveNotification(enabled) },
+                                onEnterPip = onLaunchPip,
+                                onTogglePlayPause = viewModel::togglePlayPause,
+                                onPrevTrack = viewModel::previousTrack,
+                                onNextTrack = viewModel::nextTrack,
+                                onSyncWidgetNow = viewModel::syncWidgetNow,
+                                onOpenListenerSettings = onOpenListenerSettings,
+                                onOpenLiveActivityDetail = { subScreen = "detail_live" },
+                                onOpenWidgetDetail = { subScreen = "detail_widget" },
+                                onOpenPipDetail = { subScreen = "detail_pip" },
+                                onOpenLibrary = { subScreen = "library" },
+                                onToggleAudioPulse = {
+                                    requestToggleAudioPulse(!playbackState.preferences.audioPulseEnabled)
+                                },
+                                onAudioPulseIntensityChange = viewModel::setAudioPulseIntensity,
+                                onFlowStrengthChange = viewModel::setFlowStrength,
+                                onStageAnchorChange = viewModel::setStageAnchorFraction,
+                                onChineseModeChange = viewModel::setChineseMode,
+                                onTranslationDisplayModeChange = viewModel::setTranslationDisplayMode,
+                                onTranslationTargetLangChange = viewModel::setTranslationTargetLang,
+                                onToggleShowTranslation = viewModel::setShowTranslation,
+                                onPlaybackSourceModeChange = viewModel::setPlaybackSourceMode,
+                                onSourceConfigsChange = viewModel::setSourceConfigs,
+                                onPreferWordByWordChange = viewModel::setPreferWordByWordLyrics,
+                                onWordByWordDisplayChange = viewModel::setWordByWordEnabled,
+                                onStageFontSizeChange = viewModel::setStageFontSize,
+                                onStageTextAlignChange = viewModel::setStageTextAlign,
+                                onStageLineSpacingChange = viewModel::setStageLineSpacing,
+                                onStageBgDimOpacityChange = viewModel::setStageBgDimOpacity,
+                                onStageShowPronunciationChange = viewModel::setStageShowPronunciation,
+                                onForceRefetch = viewModel::forceRefetchCurrentTrack,
+                                onClearCache = viewModel::clearLyricsCache,
+                                onClearAutoCacheOnly = viewModel::clearAutoCacheOnly,
+                                onRequestMediaAudioCapture = { requestVisualizerRhythm() },
+                                onStopMediaAudioCapture = { viewModel.stopVisualizerRhythm() },
+                                onAdjustGlobalLyricDelayMs = viewModel::adjustGlobalLyricDelayMs,
+                                onFuzzyMatchChange = viewModel::setFuzzyMatchEnabled,
+                                onLiveActivityAutoStartChange = viewModel::setLiveActivityAutoStart,
+                                onDefaultFullscreenStageChange = viewModel::setDefaultFullscreenStage,
+                                onIslandWidthModeChange = viewModel::setIslandWidthMode,
+                                onIslandFontSizeModeChange = viewModel::setIslandFontSizeMode,
+                                onIslandUseCoverColorChange = viewModel::setIslandUseCoverColor,
+                                onIslandShowTranslationChange = viewModel::setIslandShowTranslation,
+                                onShowRefreshButtonOnStageChange = viewModel::setShowRefreshButtonOnStage,
+                                onAutoCloseModeChange = viewModel::setAutoCloseMode,
+                                onStageFontPresetChange = viewModel::setStageFontPreset,
+                                onImportCustomFont = launchFontPicker,
+                                onClearCustomFont = viewModel::clearCustomFont,
+                                onStageFontWeightChange = viewModel::setStageFontWeightValue,
+                                onStageLetterSpacingChange = viewModel::setStageLetterSpacingEm,
+                                onStageLineHeightChange = viewModel::setStageLineHeightMultiplier,
+                                onSpotifyClientIdChange = viewModel::setSpotifyClientId,
+                                onConnectSpotify = onLaunchSpotifyAuth,
+                                onDisconnectSpotify = viewModel::disconnectSpotify,
+                                onCopyTextMessage = viewModel::showMessage,
+                                liveBeatValue = liveRenderedBeatValue
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Single-layer GPU-accelerated Lyrics Stage (no duplicate blur canvas, zero ghost overlap)
+        // Single-layer GPU-accelerated Lyrics Stage with vivid full-bleed album cover backdrop
         if (showStageLayer) {
             LyricsStageScreen(
                 state = playbackState,
@@ -697,7 +731,7 @@ private fun MainAppShell(
                 hasLiveMicSignal = hasLiveMicSignal,
                 captureStatusText = captureStatusText,
                 fetchLogs = fetchLogs,
-                hasActiveMediaProjection = isAudioPulseListening,
+                isVisualizerActive = isAudioPulseListening,
                 onTogglePlayPause = viewModel::togglePlayPause,
                 onPrevTrack = viewModel::previousTrack,
                 onNextTrack = viewModel::nextTrack,
@@ -732,7 +766,7 @@ private fun MainAppShell(
                 onClearAutoCacheOnly = viewModel::clearAutoCacheOnly,
                 onRequestMediaAudioCapture = { requestVisualizerRhythm() },
                 onStopMediaAudioCapture = { viewModel.stopVisualizerRhythm() },
-                onPinWidget = { onPinWidget(WidgetSizeTemplate.STANDARD_4X2) },
+                onPinWidget = { onPinWidget(WidgetSizeTemplate.VINYL_WIDGET) },
                 onToggleLiveNotification = {
                     requestToggleLiveNotification(!playbackState.preferences.liveNotificationEnabled)
                 },
@@ -768,6 +802,28 @@ private fun MainAppShell(
                 onCopyTextMessage = viewModel::showMessage,
                 liveBeatValue = liveRenderedBeatValue,
                 onDragProgressChanged = { stageDragReveal = it },
+                backdrop = {
+                    AppleMusicIosClassicBackground(
+                        coverBitmap = playbackState.coverArtBitmap,
+                        coverVersion = playbackState.coverVersion,
+                        isPlaying = playbackState.isPlaying,
+                        isCompactPip = false,
+                        beatEnergy = beatEnergy,
+                        beatValue = beatValue,
+                        bassEnergy = bassEnergy,
+                        pulseEnabled = playbackState.preferences.audioPulseEnabled,
+                        pulseIntensity = playbackState.preferences.audioPulseIntensity,
+                        flowStrength = playbackState.preferences.flowStrength,
+                        hasLiveMicSignal = hasLiveMicSignal,
+                        playbackPositionMs = playbackState.effectivePositionMs,
+                        lyricLines = doc?.lines.orEmpty(),
+                        trackKey = "${doc?.id}_${doc?.title}_${doc?.artist}",
+                        backgroundStyle = playbackState.preferences.stageBackgroundStyle,
+                        isTransitioning = isStageTransitioning,
+                        onBeatValueUpdated = { liveRenderedBeatValue = it },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                },
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {

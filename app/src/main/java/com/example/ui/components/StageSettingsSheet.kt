@@ -99,7 +99,7 @@ fun StageSettingsSheet(
     prefs: DisplayPreferences,
     fetchLogs: List<SourceFetchLog>,
     captureStatusText: String,
-    hasActiveMediaProjection: Boolean,
+    isVisualizerActive: Boolean,
     hasLiveMediaAudioSignal: Boolean,
     onDismiss: () -> Unit,
     onPlaybackSourceModeChange: (PlaybackSourceMode) -> Unit,
@@ -898,7 +898,7 @@ fun StageSettingsSheet(
 
                 val resolvedSourceLabel = when {
                     !prefs.audioPulseEnabled -> "關閉"
-                    hasActiveMediaProjection && hasLiveMediaAudioSignal -> "Visualizer 輸出混音"
+                    isVisualizerActive && hasLiveMediaAudioSignal -> "Visualizer 輸出混音"
                     else -> "節拍推估"
                 }
                 val beatReadout = "%.2f".format(liveBeatValue.coerceIn(0f, 1f))
@@ -941,7 +941,7 @@ fun StageSettingsSheet(
                     color = Color.White.copy(alpha = 0.68f)
                 )
 
-                if (hasActiveMediaProjection) {
+                if (isVisualizerActive) {
                     OutlinedButton(
                         onClick = onStopMediaAudioCapture,
                         shape = RoundedCornerShape(14.dp),

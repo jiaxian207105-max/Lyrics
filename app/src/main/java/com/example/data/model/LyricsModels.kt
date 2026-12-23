@@ -215,7 +215,6 @@ enum class LyricsProviderFilter(
     LRC_RED("lrc.red", "lrc.red", true),
     QQ_MUSIC("QQ音樂", "QQ 音樂", true),
     NETEASE("網易雲", "網易雲音樂", true),
-    KUGOU("酷狗", "酷狗音樂", true),
     MUSIXMATCH("Musixmatch", "Musixmatch", true),
     LRCLIB("LRCLIB", "LRCLIB", false),
     LYRICS_PLUS("LyricsPlus", "LyricsPlus (保留介面，未啟用)", false);
@@ -232,7 +231,6 @@ enum class LyricsProviderFilter(
             AMLL,
             LRC_RED,
             QQ_MUSIC,
-            KUGOU,
             MUSIXMATCH
         )
     }

@@ -117,6 +117,77 @@ class PdfAcceptanceTest {
     }
 
     @Test
+    fun unitChecks_englishWordSpacing_duplicateTranslation_kugouRemoved_securityHardening() {
+        // 1. TWICE〈The Feels〉: preserve inter-word spaces and keep multi-syllable "feel"+"s" attached
+        val theFeelsTtml = """
+            <tt xmlns="http://www.w3.org/ns/ttml" xmlns:lrc="http://lrc.red/ttml" lrc:timing="Word">
+              <body><div>
+                <p begin="10.000" end="13.500">
+                  <span begin="10.000" end="10.300">I</span> <span begin="10.300" end="10.700">know</span> <span begin="10.700" end="11.000">you</span> <span begin="11.000" end="11.400">get</span> <span begin="11.400" end="11.800">the</span> <span begin="11.800" end="12.600">feel</span><span begin="12.600" end="13.500">s</span>
+                </p>
+              </div></body>
+            </tt>
+        """.trimIndent()
+        val feelsLine = LyricifyFormatDecoders.parseTtmlDocumentEntries(theFeelsTtml).first()
+        val rebuilt = buildString {
+            feelsLine.syllables.forEachIndexed { idx, syl ->
+                append(syl.text)
+                if (syl.spaceAfter && idx < feelsLine.syllables.lastIndex) append(' ')
+            }
+        }
+        assertEquals("I know you get the feels", rebuilt)
+        val feelToken = feelsLine.syllables.first { it.text == "feel" }
+        assertFalse("'feel' must not have spaceAfter before 's'", feelToken.spaceAfter)
+
+        // 2. HWASA〈Good Goodbye〉: redundant same-text translation must be rejected
+        assertTrue(
+            "Same English text with different spacing must be rejected as redundant translation",
+            com.example.data.model.isRedundantTranslation(
+                original = "Yougotit,yougotit,yeah",
+                translation = "You got it, you got it, yeah"
+            )
+        )
+        assertFalse(
+            "Real Chinese translation must be kept",
+            com.example.data.model.isRedundantTranslation(
+                original = "You got it, you got it, yeah",
+                translation = "你懂的，沒錯"
+            )
+        )
+
+        // 3. KuGou must be completely removed from providers and default configs
+        assertTrue(
+            "KuGou must not exist in LyricsProviderFilter",
+            LyricsProviderFilter.entries.none { it.name.contains("KUGOU", ignoreCase = true) || it.label.contains("酷狗") }
+        )
+        assertTrue(
+            "KuGou must not exist in LyricSourceConfig defaults",
+            LyricSourceConfig.defaults().none { it.provider.name.contains("KUGOU", ignoreCase = true) }
+        )
+
+        // 4. Backup rules exclude datastore & sharedpref; Manifest exports LyricsNotificationListenerService
+        val projectDir = java.io.File(System.getProperty("user.dir") ?: ".")
+        val appDir = if (java.io.File(projectDir, "src/main/AndroidManifest.xml").exists()) {
+            projectDir
+        } else {
+            java.io.File(projectDir, "app")
+        }
+        val manifestText = java.io.File(appDir, "src/main/AndroidManifest.xml").readText()
+        assertTrue(
+            "LyricsNotificationListenerService must declare android:exported=\"true\"",
+            manifestText.contains("LyricsNotificationListenerService") &&
+                Regex("""LyricsNotificationListenerService[\s\S]{0,200}android:exported="true"""").containsMatchIn(manifestText)
+        )
+        val backupXml = java.io.File(appDir, "src/main/res/xml/backup_rules.xml").readText()
+        assertTrue("backup_rules.xml must exclude datastore", backupXml.contains("datastore"))
+        assertTrue("backup_rules.xml must exclude sharedpref", backupXml.contains("sharedpref"))
+        val extractXml = java.io.File(appDir, "src/main/res/xml/data_extraction_rules.xml").readText()
+        assertTrue("data_extraction_rules.xml must exclude datastore", extractXml.contains("datastore"))
+        assertTrue("data_extraction_rules.xml must exclude sharedpref", extractXml.contains("sharedpref"))
+    }
+
+
+    @Test
     fun liveAcceptance_all7Tracks_andZeroLrclibWhenDisabled() = runBlocking {
         val prefs = wordOnlyPrefs()
         assertFalse("LRCLIB must be disabled in prefs", prefs.lineSourcesEnabled)

@@ -11,11 +11,10 @@ import com.example.data.model.LyricsDocument
  * 2. Enhanced LRC word-by-word (<mm:ss.xx>word)
  * 3. NetEase YRC word-by-word ([lineStart,lineDur](wordStart,wordDur,0)word) & JSON wrapper
  * 4. QQ Music QRC word-by-word ([lineStart,lineDur]word(wordStart,wordDur)) & XML wrapper
- * 5. KuGou KRC word-by-word ([lineStart,lineDur]<wordOffset,wordDur,0>word) + [language:] translations
- * 6. Apple Music TTML (+ AppleJson wrapper, x-bg background vocals, duet alignment, translations, pronunciations)
- * 7. Lyricify Syllable ([4]word (start,dur)) & Lyricify Lines ([type:LyricifyLines])
- * 8. Spotify JSON (SYLLABLE_SYNCED, LINE_SYNCED, UNSYNCED) & Musixmatch JSON (macro_calls RichSync/Subtitles)
- * 9. Automatic Intro & Interlude detection (♪) & InfoLines credit detection
+ * 5. Apple Music TTML (+ AppleJson wrapper, x-bg background vocals, duet alignment, translations, pronunciations)
+ * 6. Lyricify Syllable ([4]word (start,dur)) & Lyricify Lines ([type:LyricifyLines])
+ * 7. Spotify JSON (SYLLABLE_SYNCED, LINE_SYNCED, UNSYNCED) & Musixmatch JSON (macro_calls RichSync/Subtitles)
+ * 8. Automatic Intro & Interlude detection (♪) & InfoLines credit detection
  */
 object LyricsParser {
 
@@ -30,7 +29,6 @@ object LyricsParser {
     private val bracketStartDurRegex = Regex("""^\[(\d+),(\d+)](.+)$""")
     private val yrcSyllableRegex = Regex("""\((\d+),(\d+),\d+\)([^(]*)""")
     private val qrcSyllableRegex = Regex("""([^(]+)\((\d+),(\d+)\)""")
-    private val krcSyllableRegex = Regex("""<(\d+),(\d+),\d+>([^<]*)""")
 
     fun parse(
         rawText: String,
@@ -103,7 +101,6 @@ object LyricsParser {
         var album = fallbackAlbum
         var offsetMs = 0L
         var isLyricifyLinesMode = normalized.contains("[type:LyricifyLines]", ignoreCase = true)
-        var krcLanguageTranslations: List<String>? = null
 
         val parsedEntries = mutableListOf<ParsedLyricEntry>()
         var detectedFormat = wrappedFormat ?: if (isLyricifyLinesMode) "Lyricify Lines" else "LRC"
@@ -113,15 +110,6 @@ object LyricsParser {
             if (trimmed.isEmpty()) continue
             // Skip NetEase JSON metadata lines inside YRC
             if (trimmed.startsWith("{") && trimmed.endsWith("}")) continue
-
-            // Decode KuGou KRC embedded Base64 translations `[language:...]`
-            if (trimmed.startsWith("[language:", ignoreCase = true) && trimmed.endsWith("]")) {
-                val payload = trimmed.substringAfter(":").removeSuffix("]").trim()
-                if (payload.isNotEmpty()) {
-                    krcLanguageTranslations = LyricifyFormatDecoders.decodeKrcLanguageTranslations(payload)
-                }
-                continue
-            }
 
             // Lyricify Lines mode: `[startMs,endMs]text` (second number is endMs, NOT duration)
             if (isLyricifyLinesMode) {
@@ -141,7 +129,7 @@ object LyricsParser {
                 continue
             }
 
-            // Check [startMs,durationMs]... formats (YRC, KRC, QRC)
+            // Check [startMs,durationMs]... formats (YRC, QRC)
             val sdMatch = bracketStartDurRegex.matchEntire(trimmed)
             if (sdMatch != null) {
                 val lineStart = sdMatch.groupValues[1].toLongOrNull() ?: continue
@@ -198,58 +186,7 @@ object LyricsParser {
                     continue
                 }
 
-                // 2. KuGou KRC: <offset,dur,0>word
-                val krcMatches = krcSyllableRegex.findAll(body).toList()
-                if (krcMatches.isNotEmpty()) {
-                    val syllables = mutableListOf<LyricSyllable>()
-                    krcMatches.forEach { m ->
-                        val relStart = m.groupValues[1].toLongOrNull() ?: return@forEach
-                        val sDur = m.groupValues[2].toLongOrNull() ?: 250L
-                        val rawWord = m.groupValues[3]
-                        val clean = rawWord.trim()
-                        if (clean.isEmpty()) {
-                            if (rawWord.any { it.isWhitespace() } && syllables.isNotEmpty()) {
-                                val last = syllables.last()
-                                syllables[syllables.lastIndex] = last.copy(spaceAfter = true)
-                            }
-                            return@forEach
-                        }
-                        if (rawWord.first().isWhitespace() && syllables.isNotEmpty()) {
-                            val last = syllables.last()
-                            syllables[syllables.lastIndex] = last.copy(spaceAfter = true)
-                        }
-                        val absStart = lineStart + relStart
-                        syllables.add(
-                            LyricSyllable(
-                                text = clean,
-                                startMs = absStart,
-                                endMs = absStart + sDur.coerceAtLeast(60L),
-                                spaceAfter = rawWord.last().isWhitespace()
-                            )
-                        )
-                    }
-                    val joined = buildString {
-                        syllables.forEachIndexed { idx, s ->
-                            append(s.text)
-                            if (s.spaceAfter && idx < syllables.lastIndex) append(' ')
-                        }
-                    }.trim()
-                    if (joined.isNotEmpty()) {
-                        detectedFormat = "KRC 逐字"
-                        parsedEntries.add(
-                            ParsedLyricEntry(
-                                startMs = lineStart,
-                                explicitEndMs = lineStart + lineDur,
-                                text = joined,
-                                syllables = syllables,
-                                isInfoLine = LyricifyFormatDecoders.detectInfoLine(joined)
-                            )
-                        )
-                    }
-                    continue
-                }
-
-                // 3. QQ Music QRC: word(start,dur)
+                // 2. QQ Music QRC: word(start,dur)
                 val qrcMatches = qrcSyllableRegex.findAll(body).toList()
                 if (qrcMatches.isNotEmpty()) {
                     val syllables = mutableListOf<LyricSyllable>()
@@ -451,20 +388,8 @@ object LyricsParser {
             }
         }
 
-        // Attach KuGou KRC embedded [language:...] translations in exact original line order
-        val finalEntries = if (krcLanguageTranslations != null && parsedEntries.isNotEmpty()) {
-            parsedEntries.mapIndexed { idx, entry ->
-                val tr = krcLanguageTranslations.getOrNull(idx)?.trim()?.takeIf { it.isNotEmpty() }
-                if (tr != null && entry.translation == null && !entry.isExplicitBreak) {
-                    entry.copy(translation = tr)
-                } else entry
-            }
-        } else {
-            parsedEntries
-        }
-
         return finalizeDocument(
-            parsedEntries = finalEntries,
+            parsedEntries = parsedEntries,
             title = title,
             artist = artist,
             album = album,

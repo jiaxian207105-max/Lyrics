@@ -40,8 +40,8 @@ class LyricFlowApp : Application() {
         )
 
         lyricsEngine.registerSurfaceSyncCallback { state ->
-            // Sync Home Screen Widget
-            LyricsAppWidgetProvider.updateAllWidgets(this, state)
+            // Sync all 3 Home Screen Widgets (Lyrics / Vinyl / Playback Control)
+            runCatching { LyricsAppWidgetProvider.updateAllWidgets(this, state) }
 
             // Sync Real-Time Live Notification
             if (state.preferences.liveNotificationEnabled) {
@@ -58,6 +58,15 @@ class LyricFlowApp : Application() {
                 } else {
                     LiveLyricsNotificationManager.cancel(this)
                 }
+            }
+        }
+
+        lyricsEngine.registerNotificationTickCallback { state ->
+            if (state.preferences.liveNotificationEnabled &&
+                LiveLyricsService.isRunning &&
+                LiveLyricsNotificationManager.hasNotificationPermission(this)
+            ) {
+                LiveLyricsNotificationManager.postOrUpdate(this, state)
             }
         }
     }

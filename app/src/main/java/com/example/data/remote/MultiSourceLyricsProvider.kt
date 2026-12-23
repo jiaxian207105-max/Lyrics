@@ -117,7 +117,6 @@ object MultiSourceLyricsProvider {
                                 MusixmatchLyricsProvider.search(q, musixmatchToken)
                             LyricsProviderFilter.NETEASE -> searchNetEase(q)
                             LyricsProviderFilter.QQ_MUSIC -> searchQQMusic(q)
-                            LyricsProviderFilter.KUGOU -> searchKuGou(q)
                             LyricsProviderFilter.LRCLIB -> searchLrcLib(q)
                             LyricsProviderFilter.LYRICS_PLUS,
                             LyricsProviderFilter.ALL -> emptyList()
@@ -209,8 +208,6 @@ object MultiSourceLyricsProvider {
                     fetchNetEaseLyrics(candidate, allowWordByWord, requireWordTiming)
                 LyricsProviderFilter.QQ_MUSIC ->
                     fetchQQMusicLyrics(candidate, allowWordByWord, requireWordTiming)
-                LyricsProviderFilter.KUGOU ->
-                    fetchKuGouLyrics(candidate, allowWordByWord, requireWordTiming)
                 LyricsProviderFilter.LRCLIB,
                 LyricsProviderFilter.LYRICS_PLUS,
                 LyricsProviderFilter.ALL -> null
@@ -470,7 +467,6 @@ object MultiSourceLyricsProvider {
                         LyricsProviderFilter.MUSIXMATCH -> MusixmatchLyricsProvider.search(variantQuery, prefs.musixmatchToken)
                         LyricsProviderFilter.NETEASE -> searchNetEase(variantQuery)
                         LyricsProviderFilter.QQ_MUSIC -> searchQQMusic(variantQuery)
-                        LyricsProviderFilter.KUGOU -> searchKuGou(variantQuery)
                         LyricsProviderFilter.LRCLIB -> {
                             if (requireWordTiming || !lineSourcesEnabled) {
                                 emptyList()
@@ -907,16 +903,6 @@ object MultiSourceLyricsProvider {
                 if (text.isEmpty()) null else "[${formatMsToLrc(startMs)}]$text"
             }.joinToString("\n").ifBlank { raw }
         }
-        // KRC: convert [start,dur]<offset,wDur,0>word -> [mm:ss.xx]line (skip [language:] line)
-        if (raw.contains(Regex("""^\[\d+,\d+]<\d+,\d+,\d+>""", RegexOption.MULTILINE))) {
-            return raw.lineSequence().mapNotNull { line ->
-                val t = line.trim()
-                val m = Regex("""^\[(\d+),\d+](.+)$""").matchEntire(t) ?: return@mapNotNull null
-                val startMs = m.groupValues[1].toLongOrNull() ?: return@mapNotNull null
-                val text = Regex("""<\d+,\d+,\d+>""").replace(m.groupValues[2], "").trim()
-                if (text.isEmpty()) null else "[${formatMsToLrc(startMs)}]$text"
-            }.joinToString("\n").ifBlank { raw }
-        }
         // QRC: convert [start,dur]word(wStart,wDur) -> [mm:ss.xx]line
         if (raw.contains(Regex("""^\[\d+,\d+][^\r\n]*\(\d+,\d+\)""", RegexOption.MULTILINE))) {
             return raw.lineSequence().mapNotNull { line ->
@@ -1232,139 +1218,6 @@ object MultiSourceLyricsProvider {
                 rawLyrics = rawLyric,
                 translationLrc = trans,
                 sourceLabel = "QQ音樂・逐行",
-                coverUrl = candidate.coverUrl,
-                hasWordTiming = false
-            )
-        }.getOrNull()
-    }
-    // endregion
-
-    // region KuGou Music
-    private fun searchKuGou(query: String): List<OnlineLyricCandidate> {
-        return runCatching {
-            val encoded = URLEncoder.encode(query, "UTF-8")
-            val url = "https://mobilecdn.kugou.com/api/v3/search/song?format=json&keyword=$encoded&page=1&pagesize=8&showtype=1"
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
-                .build()
-            val body = client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching emptyList()
-                resp.body?.string()
-            } ?: return@runCatching emptyList()
-
-            val info = JSONObject(body)
-                .optJSONObject("data")
-                ?.optJSONArray("info")
-                ?: return@runCatching emptyList()
-
-            buildList {
-                for (i in 0 until info.length()) {
-                    val s = info.optJSONObject(i) ?: continue
-                    val hash = s.optString("hash")
-                    if (hash.isBlank()) continue
-                    val title = s.optString("songname")
-                    val artist = s.optString("singername")
-                    val album = s.optString("album_name")
-                    val durSec = s.optLong("duration", 0L)
-
-                    add(
-                        OnlineLyricCandidate(
-                            uid = "kugou_$hash",
-                            provider = LyricsProviderFilter.KUGOU,
-                            providerBadge = "酷狗 · 支援逐字",
-                            title = title,
-                            artist = artist,
-                            album = album,
-                            durationMs = durSec * 1000L,
-                            hasWordTiming = true,
-                            isSynced = true,
-                            providerSongId = hash,
-                            extraHash = hash
-                        )
-                    )
-                }
-            }
-        }.getOrDefault(emptyList())
-    }
-
-    private fun fetchKuGouLyrics(
-        candidate: OnlineLyricCandidate,
-        allowWordByWord: Boolean = true,
-        requireWordTiming: Boolean = false
-    ): ResolvedOnlineLyrics? {
-        return runCatching {
-            val keyword = URLEncoder.encode("${candidate.artist} - ${candidate.title}", "UTF-8")
-            val searchUrl = "https://krcs.kugou.com/search?ver=1&man=yes&client=mobi&keyword=$keyword&duration=${candidate.durationMs}&hash=${candidate.extraHash}"
-            val searchReq = Request.Builder()
-                .url(searchUrl)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
-                .build()
-            val searchBody = client.newCall(searchReq).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching null
-                resp.body?.string()
-            } ?: return@runCatching null
-
-            val candidates = JSONObject(searchBody).optJSONArray("candidates") ?: return@runCatching null
-            if (candidates.length() == 0) return@runCatching null
-            val first = candidates.optJSONObject(0) ?: return@runCatching null
-            val id = first.optString("id")
-            val accessKey = first.optString("accesskey")
-            if (id.isBlank() || accessKey.isBlank()) return@runCatching null
-
-            // Prefer KRC decrypted word-by-word (with embedded [language:] translations) when enabled
-            if (allowWordByWord || requireWordTiming) {
-                val krcUrl = "https://krcs.kugou.com/download?ver=1&client=pc&id=$id&accesskey=$accessKey&fmt=krc&charset=utf8"
-                val krcReq = Request.Builder()
-                    .url(krcUrl)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
-                    .build()
-                val krcBody = runCatching {
-                    client.newCall(krcReq).execute().use { resp ->
-                        if (!resp.isSuccessful) null else resp.body?.string()
-                    }
-                }.getOrNull()
-                val krcContent = krcBody?.let { runCatching { JSONObject(it).optString("content") }.getOrNull() }
-                val decryptedKrc = krcContent?.let { com.example.data.lyrics.KrcDecrypter.decrypt(it) }
-                if (!decryptedKrc.isNullOrBlank() && decryptedKrc.contains("<")) {
-                    return@runCatching ResolvedOnlineLyrics(
-                        title = candidate.title,
-                        artist = candidate.artist,
-                        album = candidate.album,
-                        durationMs = candidate.durationMs,
-                        rawLyrics = decryptedKrc,
-                        translationLrc = null,
-                        sourceLabel = "酷狗・逐字",
-                        coverUrl = candidate.coverUrl,
-                        hasWordTiming = true
-                    )
-                }
-            }
-
-            if (requireWordTiming) return@runCatching null
-
-            // Fallback: Standard synced LRC
-            val dlUrl = "https://krcs.kugou.com/download?ver=1&client=pc&id=$id&accesskey=$accessKey&fmt=lrc&charset=utf8"
-            val dlReq = Request.Builder()
-                .url(dlUrl)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
-                .build()
-            val dlBody = client.newCall(dlReq).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching null
-                resp.body?.string()
-            } ?: return@runCatching null
-
-            val contentBase64 = JSONObject(dlBody).optString("content")
-            val decoded = decodeMaybeBase64(contentBase64)?.takeIf { it.isNotBlank() } ?: return@runCatching null
-
-            ResolvedOnlineLyrics(
-                title = candidate.title,
-                artist = candidate.artist,
-                album = candidate.album,
-                durationMs = candidate.durationMs,
-                rawLyrics = decoded,
-                translationLrc = null,
-                sourceLabel = "酷狗・逐行",
                 coverUrl = candidate.coverUrl,
                 hasWordTiming = false
             )

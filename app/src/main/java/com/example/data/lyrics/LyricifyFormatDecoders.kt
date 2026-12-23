@@ -31,7 +31,6 @@ internal data class DecodedFormatResult(
  * - Spotify JSON (SYLLABLE_SYNCED with numChars, LINE_SYNCED, UNSYNCED)
  * - Musixmatch JSON (macro_calls RichSync / Subtitles / Lyrics)
  * - Lyricify Syllable (`[4]word (start,dur)...`) & Lyricify Lines (`[startMs,endMs]`)
- * - KuGou KRC `[language:...]` Base64 JSON translation decoder
  * - Apple Music TTML extensions (x-bg background vocals, duet ttm:agent, translations, transliterations)
  * - InfoLines credit detector
  */
@@ -369,42 +368,6 @@ internal object LyricifyFormatDecoders {
             text = text,
             isInfoLine = detectInfoLine(text)
         )
-    }
-
-    /**
-     * Decodes KuGou KRC `[language:<base64>]` embedded translations into line-by-line strings.
-     */
-    fun decodeKrcLanguageTranslations(base64Payload: String): List<String>? {
-        return runCatching {
-            val jsonText = String(Base64.decode(base64Payload.trim(), Base64.DEFAULT), Charsets.UTF_8)
-            val contentArr = JSONObject(jsonText).optJSONArray("content") ?: return@runCatching null
-            // Prefer type == 1 (translation) over type == 0 (transliteration)
-            var chosenObj: JSONObject? = null
-            for (i in 0 until contentArr.length()) {
-                val obj = contentArr.optJSONObject(i) ?: continue
-                if (obj.optInt("type", -1) == 1) {
-                    chosenObj = obj
-                    break
-                }
-                if (chosenObj == null) chosenObj = obj
-            }
-            val lyricContent = chosenObj?.optJSONArray("lyricContent") ?: return@runCatching null
-            buildList<String> {
-                for (i in 0 until lyricContent.length()) {
-                    val segs = lyricContent.optJSONArray(i)
-                    if (segs == null) {
-                        add("")
-                    } else {
-                        val lineText = buildString {
-                            for (j in 0 until segs.length()) {
-                                append(segs.optString(j))
-                            }
-                        }.trim()
-                        add(lineText)
-                    }
-                }
-            }
-        }.getOrNull()
     }
 
     /**

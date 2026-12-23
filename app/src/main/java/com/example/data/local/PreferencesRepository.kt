@@ -528,11 +528,17 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun setAppleMusicToken(token: String) {
-        context.lyricPrefsDataStore.edit { it[Keys.APPLE_MUSIC_TOKEN] = token.trim() }
+        val trimmed = token.trim()
+        context.lyricPrefsDataStore.edit {
+            if (trimmed.isEmpty()) it.remove(Keys.APPLE_MUSIC_TOKEN) else it[Keys.APPLE_MUSIC_TOKEN] = trimmed
+        }
     }
 
     suspend fun setMusixmatchToken(token: String) {
-        context.lyricPrefsDataStore.edit { it[Keys.MUSIXMATCH_TOKEN] = token.trim() }
+        val trimmed = token.trim()
+        context.lyricPrefsDataStore.edit {
+            if (trimmed.isEmpty()) it.remove(Keys.MUSIXMATCH_TOKEN) else it[Keys.MUSIXMATCH_TOKEN] = trimmed
+        }
     }
 
     suspend fun setPlaybackSourceMode(mode: PlaybackSourceMode) {
@@ -560,11 +566,14 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun clearSpotifyAuth() {
+        runCatching {
+            context.getSharedPreferences("spotify_pkce_ephemeral", Context.MODE_PRIVATE).edit().clear().apply()
+        }
         context.lyricPrefsDataStore.edit {
-            it[Keys.SPOTIFY_ACCESS_TOKEN] = ""
-            it[Keys.SPOTIFY_REFRESH_TOKEN] = ""
-            it[Keys.SPOTIFY_EXPIRES_AT_MS] = 0L
-            it[Keys.SPOTIFY_USER_NAME] = ""
+            it.remove(Keys.SPOTIFY_ACCESS_TOKEN)
+            it.remove(Keys.SPOTIFY_REFRESH_TOKEN)
+            it.remove(Keys.SPOTIFY_EXPIRES_AT_MS)
+            it.remove(Keys.SPOTIFY_USER_NAME)
             it[Keys.PLAYBACK_SOURCE_MODE] = PlaybackSourceMode.MEDIA_SESSION.name
         }
     }

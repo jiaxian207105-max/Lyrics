@@ -51,9 +51,7 @@ data class BetterLyricsFetchResult(
  *    - Extracts `LyricContent` attribute (never parsed as plain line LRC), verifies QRC word tokens,
  *      and converts Simplified Chinese -> Taiwan Traditional Chinese via ChineseConverter.
  *
- * 3. Intentionally does NOT call `/kugou/getLyrics` (line-synced Simplified LRC).
- *
- * 4. Unison (crowdsourced BetterLyrics DB):
+ * 3. Unison (crowdsourced BetterLyrics DB):
  *    GET https://unison.betterlyrics.org/lyrics?song=<song>&artist=<artist>
  *    - Checks JSON `format` and `syncType` (and TTML `itunes:timing` when applicable).
  *    - Accepts ONLY word / syllable timing.
