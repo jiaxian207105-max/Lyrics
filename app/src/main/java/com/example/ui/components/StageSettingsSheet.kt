@@ -151,6 +151,7 @@ fun StageSettingsSheet(
     onCopyTextMessage: (String) -> Unit = {},
     liveBeatValue: Float = 0f,
     hasCoverArt: Boolean = false,
+    controlledSessionPackage: String? = null,
     outputDeviceLabel: String = "",
     activeRhythmSourceLabel: String = "",
     onRhythmSourceModeChange: (RhythmSourceMode) -> Unit = {},
@@ -363,6 +364,51 @@ fun StageSettingsSheet(
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("settings_playback_${mode.name.lowercase()}")
+                        )
+                    }
+                }
+
+                // Active controlled MediaSession package status (for transport / seek debugging)
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (!controlledSessionPackage.isNullOrBlank()) {
+                        Color(0xFF1E3A5F).copy(alpha = 0.55f)
+                    } else {
+                        Color.White.copy(alpha = 0.06f)
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (!controlledSessionPackage.isNullOrBlank()) {
+                            Color(0xFF60A5FA).copy(alpha = 0.55f)
+                        } else {
+                            Color.White.copy(alpha = 0.14f)
+                        }
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_controlled_media_session_badge")
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = if (!controlledSessionPackage.isNullOrBlank()) {
+                                "目前控制中的 Media Session：$controlledSessionPackage"
+                            } else {
+                                "目前控制中的 Media Session：無作用中播放器"
+                            },
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (!controlledSessionPackage.isNullOrBlank()) Color(0xFFBFDBFE) else Color.White.copy(alpha = 0.72f)
+                        )
+                        Text(
+                            text = if (!controlledSessionPackage.isNullOrBlank()) {
+                                "點擊歌詞跳轉、播放／暫停與上下首將優先轉送至此播放器"
+                            } else {
+                                "請確認「通知存取權」已開啟並正在播放音樂"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.58f)
                         )
                     }
                 }

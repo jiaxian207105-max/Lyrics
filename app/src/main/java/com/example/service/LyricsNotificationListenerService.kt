@@ -39,30 +39,51 @@ class LyricsNotificationListenerService : NotificationListenerService() {
 
     private val transportBridge = object : MediaTransportBridge {
         override fun togglePlayPause(): Boolean {
-            val controller = activeController ?: return false
-            val playing = controller.playbackState?.state == PlaybackState.STATE_PLAYING
-            if (playing) {
-                controller.transportControls.pause()
-            } else {
-                controller.transportControls.play()
+            val controller = resolveFreshController() ?: return false
+            val pbState = controller.playbackState ?: return false
+            if (!supportsTransportAction(pbState.state, pbState.actions, TransportCommand.PLAY_PAUSE)) {
+                return false
             }
-            return true
+            return runCatching {
+                if (pbState.state == PlaybackState.STATE_PLAYING) {
+                    controller.transportControls.pause()
+                } else {
+                    controller.transportControls.play()
+                }
+                true
+            }.getOrDefault(false)
         }
 
         override fun skipToPrevious(): Boolean {
-            val controller = activeController ?: return false
-            controller.transportControls.skipToPrevious()
-            return true
+            val controller = resolveFreshController() ?: return false
+            val pbState = controller.playbackState ?: return false
+            if (!supportsTransportAction(pbState.state, pbState.actions, TransportCommand.SKIP_PREVIOUS)) {
+                return false
+            }
+            return runCatching {
+                controller.transportControls.skipToPrevious()
+                true
+            }.getOrDefault(false)
         }
 
         override fun skipToNext(): Boolean {
-            val controller = activeController ?: return false
-            controller.transportControls.skipToNext()
-            return true
+            val controller = resolveFreshController() ?: return false
+            val pbState = controller.playbackState ?: return false
+            if (!supportsTransportAction(pbState.state, pbState.actions, TransportCommand.SKIP_NEXT)) {
+                return false
+            }
+            return runCatching {
+                controller.transportControls.skipToNext()
+                true
+            }.getOrDefault(false)
         }
 
         override fun seekTo(positionMs: Long): Boolean {
-            val controller = activeController ?: return false
+            val controller = resolveFreshController() ?: return false
+            val pbState = controller.playbackState ?: return false
+            if (!supportsTransportAction(pbState.state, pbState.actions, TransportCommand.SEEK_TO)) {
+                return false
+            }
             return runCatching {
                 controller.transportControls.seekTo(positionMs.coerceAtLeast(0L))
                 true
@@ -70,11 +91,15 @@ class LyricsNotificationListenerService : NotificationListenerService() {
         }
 
         override fun requestResync(): Boolean {
-            val controller = activeController ?: return false
+            val controller = resolveFreshController() ?: return false
             lastPushedTrackKey = null
             lastPushedCoverFingerprint = 0L
             pushActiveSessionState(controller)
             return true
+        }
+
+        override fun activeSessionPackageName(): String? {
+            return activeController?.packageName
         }
     }
 
@@ -84,7 +109,7 @@ class LyricsNotificationListenerService : NotificationListenerService() {
         }
 
         override fun onPlaybackStateChanged(state: PlaybackState?) {
-            pushActiveSessionState(activeController)
+            pushActiveSessionState(activeController, overridePlaybackState = state)
         }
     }
 
@@ -95,9 +120,7 @@ class LyricsNotificationListenerService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
-        val app = application as? LyricFlowApp
-        app?.lyricsEngine?.updateSystemMediaConnection(true)
-        app?.lyricsEngine?.registerMediaTransportBridge(transportBridge)
+        ensureBridgeRegistered()
         setupMediaSessionMonitoring()
     }
 
@@ -105,13 +128,18 @@ class LyricsNotificationListenerService : NotificationListenerService() {
         super.onListenerDisconnected()
         detachController()
         val app = application as? LyricFlowApp
+        app?.lyricsEngine?.updateControlledSessionPackage(null)
         app?.lyricsEngine?.registerMediaTransportBridge(null)
         app?.lyricsEngine?.updateSystemMediaConnection(false)
+        runCatching {
+            requestRebind(ComponentName(this, LyricsNotificationListenerService::class.java))
+        }
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val pkg = sbn?.packageName ?: return
         if (pkg == packageName) return
+        ensureBridgeRegistered()
         if (activeController == null) {
             setupMediaSessionMonitoring()
         } else if (pkg == activeController?.packageName) {
@@ -123,39 +151,76 @@ class LyricsNotificationListenerService : NotificationListenerService() {
     override fun onDestroy() {
         super.onDestroy()
         detachController()
-        (application as? LyricFlowApp)?.lyricsEngine?.registerMediaTransportBridge(null)
+        val app = application as? LyricFlowApp
+        app?.lyricsEngine?.updateControlledSessionPackage(null)
+        app?.lyricsEngine?.registerMediaTransportBridge(null)
         runCatching {
             mediaSessionManager?.removeOnActiveSessionsChangedListener(activeSessionsListener)
         }
     }
 
+    private fun ensureBridgeRegistered() {
+        val app = application as? LyricFlowApp ?: return
+        app.lyricsEngine.updateSystemMediaConnection(true)
+        app.lyricsEngine.registerMediaTransportBridge(transportBridge)
+    }
+
     private fun setupMediaSessionMonitoring() {
+        ensureBridgeRegistered()
         runCatching {
-            val manager = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
+            val manager = mediaSessionManager
+                ?: (getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager)
                 ?: return
             mediaSessionManager = manager
             val component = ComponentName(this, LyricsNotificationListenerService::class.java)
-            manager.removeOnActiveSessionsChangedListener(activeSessionsListener)
+            runCatching { manager.removeOnActiveSessionsChangedListener(activeSessionsListener) }
             manager.addOnActiveSessionsChangedListener(activeSessionsListener, component)
             val controllers = manager.getActiveSessions(component)
             attachBestController(controllers)
         }
     }
 
+    /**
+     * Re-queries MediaSessionManager.getActiveSessions before every transport command so stale
+     * or null cached controllers never silently drop play/pause, skip, or seek actions.
+     */
+    private fun resolveFreshController(): MediaController? {
+        ensureBridgeRegistered()
+        val refreshed = runCatching {
+            val manager = mediaSessionManager
+                ?: (getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager)
+                ?: return@runCatching null
+            mediaSessionManager = manager
+            val component = ComponentName(this, LyricsNotificationListenerService::class.java)
+            val controllers = manager.getActiveSessions(component)
+            val best = pickBestController(controllers, packageName)
+            if (best == null) {
+                detachController()
+            } else if (best.sessionToken != activeController?.sessionToken) {
+                detachController()
+                activeController = best
+                runCatching { best.registerCallback(controllerCallback) }
+            }
+            activeController
+        }.getOrNull() ?: activeController
+
+        (application as? LyricFlowApp)?.lyricsEngine?.updateControlledSessionPackage(refreshed?.packageName)
+        return refreshed
+    }
+
     private fun attachBestController(controllers: List<MediaController>) {
-        val candidate = controllers
-            .filter { it.packageName != packageName }
-            .firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
-            ?: controllers.firstOrNull { it.packageName != packageName }
+        val candidate = pickBestController(controllers, packageName)
 
         if (candidate?.sessionToken == activeController?.sessionToken) {
+            (application as? LyricFlowApp)?.lyricsEngine?.updateControlledSessionPackage(candidate?.packageName)
             pushActiveSessionState(candidate)
             return
         }
 
         detachController()
         activeController = candidate
-        activeController?.registerCallback(controllerCallback)
+        activeController?.let { runCatching { it.registerCallback(controllerCallback) } }
+        (application as? LyricFlowApp)?.lyricsEngine?.updateControlledSessionPackage(activeController?.packageName)
         pushActiveSessionState(activeController)
     }
 
@@ -166,10 +231,13 @@ class LyricsNotificationListenerService : NotificationListenerService() {
         activeController = null
     }
 
-    private fun pushActiveSessionState(controller: MediaController?) {
+    private fun pushActiveSessionState(
+        controller: MediaController?,
+        overridePlaybackState: PlaybackState? = null
+    ) {
         controller ?: return
         val metadata = controller.metadata ?: return
-        val playbackState = controller.playbackState
+        val playbackState = overridePlaybackState ?: controller.playbackState
 
         val title = metadata.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
         if (title.isBlank()) return
@@ -231,6 +299,7 @@ class LyricsNotificationListenerService : NotificationListenerService() {
         }
 
         val app = application as? LyricFlowApp ?: return
+        app.lyricsEngine.updateControlledSessionPackage(controller.packageName)
         app.lyricsEngine.onSystemMediaUpdated(
             packageName = controller.packageName,
             title = title,
@@ -288,6 +357,85 @@ class LyricsNotificationListenerService : NotificationListenerService() {
     }
 
     companion object {
+        enum class TransportCommand {
+            PLAY_PAUSE,
+            SKIP_PREVIOUS,
+            SKIP_NEXT,
+            SEEK_TO
+        }
+
+        data class MediaSessionCandidate(
+            val packageName: String,
+            val playbackState: Int?
+        )
+
+        /**
+         * Selects the best external media session index:
+         * 1. Excludes our own packageName
+         * 2. Prefers STATE_PLAYING
+         * 3. Next prefers STATE_BUFFERING
+         * 4. Falls back to the first remaining external session
+         */
+        fun selectBestSessionIndex(
+            candidates: List<MediaSessionCandidate>,
+            ownPackageName: String
+        ): Int {
+            val external = candidates.withIndex().filter { it.value.packageName != ownPackageName }
+            if (external.isEmpty()) return -1
+            return external.firstOrNull { it.value.playbackState == PlaybackState.STATE_PLAYING }?.index
+                ?: external.firstOrNull { it.value.playbackState == PlaybackState.STATE_BUFFERING }?.index
+                ?: external.first().index
+        }
+
+        internal fun pickBestController(
+            controllers: List<MediaController>,
+            ownPackageName: String
+        ): MediaController? {
+            if (controllers.isEmpty()) return null
+            val idx = selectBestSessionIndex(
+                candidates = controllers.map {
+                    MediaSessionCandidate(
+                        packageName = it.packageName.orEmpty(),
+                        playbackState = it.playbackState?.state
+                    )
+                },
+                ownPackageName = ownPackageName
+            )
+            return controllers.getOrNull(idx)
+        }
+
+        /**
+         * Validates PlaybackState.actions bitmask before dispatching transport commands so
+         * unsupported commands return false cleanly instead of silently failing as true.
+         */
+        fun supportsTransportAction(
+            playbackState: Int?,
+            actions: Long,
+            command: TransportCommand
+        ): Boolean {
+            if (playbackState == null || actions == 0L) return false
+            return when (command) {
+                TransportCommand.SEEK_TO -> (actions and PlaybackState.ACTION_SEEK_TO) != 0L
+                TransportCommand.SKIP_PREVIOUS -> (actions and PlaybackState.ACTION_SKIP_TO_PREVIOUS) != 0L
+                TransportCommand.SKIP_NEXT -> (actions and PlaybackState.ACTION_SKIP_TO_NEXT) != 0L
+                TransportCommand.PLAY_PAUSE -> {
+                    val requiredMask = if (playbackState == PlaybackState.STATE_PLAYING) {
+                        PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_PAUSE
+                    } else {
+                        PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_PLAY
+                    }
+                    (actions and requiredMask) != 0L
+                }
+            }
+        }
+
+        fun requestRebindIfEnabled(context: Context) {
+            if (!isEnabled(context)) return
+            runCatching {
+                requestRebind(ComponentName(context, LyricsNotificationListenerService::class.java))
+            }
+        }
+
         fun isEnabled(context: Context): Boolean {
             val enabledListeners = Settings.Secure.getString(
                 context.contentResolver,

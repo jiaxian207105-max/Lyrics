@@ -184,6 +184,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (!viewModel.playbackState.value.systemMediaConnected) {
+            com.example.service.LyricsNotificationListenerService.requestRebindIfEnabled(this)
+        }
         viewModel.refreshSystemSurfaceStatus()
         viewModel.syncAudioPulseLifecycle(isVisibleOrPip = true)
     }

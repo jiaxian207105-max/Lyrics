@@ -56,6 +56,7 @@ interface MediaTransportBridge {
     fun skipToNext(): Boolean
     fun seekTo(positionMs: Long): Boolean
     fun requestResync(): Boolean = false
+    fun activeSessionPackageName(): String? = null
 }
 
 data class LyricsPlaybackState(
@@ -65,6 +66,7 @@ data class LyricsPlaybackState(
     val isPlaying: Boolean = false,
     val syncSource: SyncSource = SyncSource.BUILT_IN,
     val systemMediaApp: String? = null,
+    val controlledSessionPackage: String? = null,
     val systemMediaConnected: Boolean = false,
     val isFetchingLyrics: Boolean = false,
     val isTranslating: Boolean = false,
@@ -274,6 +276,17 @@ class LyricsEngine(
 
     fun registerMediaTransportBridge(bridge: MediaTransportBridge?) {
         mediaTransportBridge = bridge
+        val pkg = bridge?.activeSessionPackageName()
+        if (bridge == null || pkg != null) {
+            _state.update { it.copy(controlledSessionPackage = pkg) }
+        }
+    }
+
+    fun updateControlledSessionPackage(packageName: String?) {
+        _state.update { current ->
+            if (current.controlledSessionPackage == packageName) current
+            else current.copy(controlledSessionPackage = packageName)
+        }
     }
 
     fun registerNoticeCallback(callback: ((String) -> Unit)?) {
@@ -358,9 +371,17 @@ class LyricsEngine(
         }
     }
 
+    private fun shouldUseSpotifyWebApi(prefs: DisplayPreferences): Boolean =
+        prefs.playbackSourceMode == PlaybackSourceMode.SPOTIFY_WEB_API && isSpotifyAuthenticated(prefs)
+
+    private fun syncControlledSessionFromBridge() {
+        val pkg = mediaTransportBridge?.activeSessionPackageName()
+        updateControlledSessionPackage(pkg)
+    }
+
     fun togglePlayPause() {
         val current = _state.value
-        if (current.syncSource == SyncSource.SPOTIFY_API && isSpotifyAuthenticated(current.preferences)) {
+        if (shouldUseSpotifyWebApi(current.preferences)) {
             val targetPlaying = !current.isPlaying
             val method = "PUT"
             val path = if (targetPlaying) "/me/player/play" else "/me/player/pause"
@@ -373,10 +394,10 @@ class LyricsEngine(
             }
             return
         }
-        if (current.syncSource == SyncSource.SYSTEM_MEDIA && mediaTransportBridge != null) {
-            if (mediaTransportBridge?.togglePlayPause() == true) {
-                return
-            }
+        // Always try active MediaSession bridge first regardless of syncSource; only fall back to local if bridge returns false
+        if (mediaTransportBridge?.togglePlayPause() == true) {
+            syncControlledSessionFromBridge()
+            return
         }
 
         if (current.document == null) return
@@ -399,13 +420,13 @@ class LyricsEngine(
 
     /**
      * Switches to the previous track:
-     * - Sends command via Spotify Web API when in Spotify Web API mode
-     * - Commands active system music player via MediaController when syncing system media
-     * - Cycles to the previous song in the local library in built-in mode
+     * - Sends command via Spotify Web API ONLY when user manually chose Spotify Web API mode and authenticated
+     * - Otherwise forwards to active system MediaSession bridge regardless of syncSource
+     * - Falls back to cycling the local library only when bridge is absent or returns false
      */
     fun previousTrack() {
         val current = _state.value
-        if (current.syncSource == SyncSource.SPOTIFY_API && isSpotifyAuthenticated(current.preferences)) {
+        if (shouldUseSpotifyWebApi(current.preferences)) {
             runSpotifyPlaybackCommand("POST", "/me/player/previous") {
                 scope.launch(Dispatchers.IO) {
                     delay(550L)
@@ -416,21 +437,22 @@ class LyricsEngine(
             }
             return
         }
-        if (current.syncSource == SyncSource.SYSTEM_MEDIA && mediaTransportBridge != null) {
-            if (mediaTransportBridge?.skipToPrevious() == true) return
+        if (mediaTransportBridge?.skipToPrevious() == true) {
+            syncControlledSessionFromBridge()
+            return
         }
         switchLocalLibraryTrack(step = -1)
     }
 
     /**
      * Switches to the next track:
-     * - Sends command via Spotify Web API when in Spotify Web API mode
-     * - Commands active system music player via MediaController when syncing system media
-     * - Cycles to the next song in the local library in built-in mode
+     * - Sends command via Spotify Web API ONLY when user manually chose Spotify Web API mode and authenticated
+     * - Otherwise forwards to active system MediaSession bridge regardless of syncSource
+     * - Falls back to cycling the local library only when bridge is absent or returns false
      */
     fun nextTrack() {
         val current = _state.value
-        if (current.syncSource == SyncSource.SPOTIFY_API && isSpotifyAuthenticated(current.preferences)) {
+        if (shouldUseSpotifyWebApi(current.preferences)) {
             runSpotifyPlaybackCommand("POST", "/me/player/next") {
                 scope.launch(Dispatchers.IO) {
                     delay(550L)
@@ -441,8 +463,9 @@ class LyricsEngine(
             }
             return
         }
-        if (current.syncSource == SyncSource.SYSTEM_MEDIA && mediaTransportBridge != null) {
-            if (mediaTransportBridge?.skipToNext() == true) return
+        if (mediaTransportBridge?.skipToNext() == true) {
+            syncControlledSessionFromBridge()
+            return
         }
         switchLocalLibraryTrack(step = +1)
     }
@@ -470,20 +493,31 @@ class LyricsEngine(
     fun seekTo(positionMs: Long) {
         val current = _state.value
         val clamped = positionMs.coerceIn(0L, current.durationMs)
-        if (current.syncSource == SyncSource.SPOTIFY_API && isSpotifyAuthenticated(current.preferences)) {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (shouldUseSpotifyWebApi(current.preferences)) {
             systemAnchorPosMs = clamped
-            systemAnchorElapsedMs = SystemClock.elapsedRealtime()
-            lastUserSeekElapsedMs = systemAnchorElapsedMs
+            systemAnchorElapsedMs = nowElapsed
+            lastUserSeekElapsedMs = nowElapsed
             lastUserSeekTargetMs = clamped
             runSpotifyPlaybackCommand("PUT", "/me/player/seek?position_ms=$clamped")
-        } else if (current.syncSource == SyncSource.SYSTEM_MEDIA) {
-            systemAnchorPosMs = clamped
-            systemAnchorElapsedMs = SystemClock.elapsedRealtime()
-            lastUserSeekElapsedMs = systemAnchorElapsedMs
-            lastUserSeekTargetMs = clamped
-            val forwarded = mediaTransportBridge?.seekTo(clamped) ?: false
-            if (!forwarded) {
-                spotifyCommandNoticeCallback?.invoke("目前播放器不支援直接跳轉時間軸")
+        } else {
+            val bridge = mediaTransportBridge
+            if (bridge != null) {
+                val forwarded = bridge.seekTo(clamped)
+                syncControlledSessionFromBridge()
+                if (forwarded) {
+                    systemAnchorPosMs = clamped
+                    systemAnchorElapsedMs = nowElapsed
+                    lastUserSeekElapsedMs = nowElapsed
+                    lastUserSeekTargetMs = clamped
+                } else if (current.syncSource == SyncSource.SYSTEM_MEDIA || bridge.activeSessionPackageName() != null) {
+                    lastUserSeekElapsedMs = 0L
+                    spotifyCommandNoticeCallback?.invoke("目前播放器不支援直接跳轉時間軸")
+                    return
+                }
+            } else if (current.syncSource == SyncSource.SYSTEM_MEDIA) {
+                spotifyCommandNoticeCallback?.invoke("通知監聽服務尚未連線，無法跳轉目前播放器")
+                return
             }
         }
         _state.update {
@@ -525,9 +559,10 @@ class LyricsEngine(
     }
 
     fun jumpToLine(index: Int) {
-        val lines = _state.value.document?.lines ?: return
+        val cur = _state.value
+        val lines = cur.document?.lines ?: return
         val target = lines.getOrNull(index) ?: return
-        val rawPos = (target.startMs - (_state.value.document?.offsetMs ?: 0L) - _state.value.preferences.lyricOffsetMs)
+        val rawPos = (target.startMs - (cur.document.offsetMs) - cur.preferences.lyricOffsetMs - cur.preferences.globalLyricDelayMs)
             .coerceAtLeast(0L)
         seekTo(rawPos)
     }
@@ -1224,9 +1259,16 @@ class LyricsEngine(
         val nowElapsed = SystemClock.elapsedRealtime()
         val mediaKey = "${syncSource.name}|${title.trim().lowercase()}|${artist.trim().lowercase()}"
         val incomingTrackKey = CoverArtFetcher.cacheKeyOf(title, artist)
+        val seekAgeMs = if (lastUserSeekElapsedMs > 0L) nowElapsed - lastUserSeekElapsedMs else Long.MAX_VALUE
         val withinSeekGrace = mediaKey == lastSystemMediaKey &&
-            (nowElapsed - lastUserSeekElapsedMs) < 900L &&
+            seekAgeMs in 0L until 900L &&
             kotlin.math.abs(positionMs - lastUserSeekTargetMs) > 2_000L
+        val confirmedUserSeek = mediaKey == lastSystemMediaKey &&
+            lastUserSeekElapsedMs > 0L &&
+            kotlin.math.abs(positionMs - lastUserSeekTargetMs) <= 2_000L
+        if (confirmedUserSeek) {
+            lastUserSeekElapsedMs = 0L
+        }
         val effectiveIncomingPosMs = if (withinSeekGrace) {
             computeExtrapolatedSystemPosition()
         } else {

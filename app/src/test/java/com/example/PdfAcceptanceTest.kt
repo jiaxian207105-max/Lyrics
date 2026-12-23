@@ -764,5 +764,235 @@ class PdfAcceptanceTest {
             java.io.File(appDir, "src/main/res/drawable/ic_widget_settings.xml").exists()
         )
     }
+
+    @Test
+    fun v15_transportControls_sessionSelection_actionBitmasks_andSeekGrace() {
+        // 1. Session selection prioritizes PLAYING > BUFFERING > other external, excluding own package
+        val ownPkg = "com.aistudio.lyricpulse.qvkmrx"
+        val playingSpotify = com.example.service.LyricsNotificationListenerService.Companion.MediaSessionCandidate(
+            packageName = "com.spotify.music",
+            playbackState = android.media.session.PlaybackState.STATE_PLAYING
+        )
+        val bufferingYtm = com.example.service.LyricsNotificationListenerService.Companion.MediaSessionCandidate(
+            packageName = "com.google.android.apps.youtube.music",
+            playbackState = android.media.session.PlaybackState.STATE_BUFFERING
+        )
+        val pausedApple = com.example.service.LyricsNotificationListenerService.Companion.MediaSessionCandidate(
+            packageName = "com.apple.android.music",
+            playbackState = android.media.session.PlaybackState.STATE_PAUSED
+        )
+        val ownPlaying = com.example.service.LyricsNotificationListenerService.Companion.MediaSessionCandidate(
+            packageName = ownPkg,
+            playbackState = android.media.session.PlaybackState.STATE_PLAYING
+        )
+
+        assertEquals(
+            2,
+            com.example.service.LyricsNotificationListenerService.selectBestSessionIndex(
+                listOf(ownPlaying, bufferingYtm, playingSpotify, pausedApple),
+                ownPkg
+            )
+        )
+        assertEquals(
+            1,
+            com.example.service.LyricsNotificationListenerService.selectBestSessionIndex(
+                listOf(ownPlaying, bufferingYtm, pausedApple),
+                ownPkg
+            )
+        )
+        assertEquals(
+            1,
+            com.example.service.LyricsNotificationListenerService.selectBestSessionIndex(
+                listOf(ownPlaying, pausedApple),
+                ownPkg
+            )
+        )
+        assertEquals(
+            -1,
+            com.example.service.LyricsNotificationListenerService.selectBestSessionIndex(
+                listOf(ownPlaying),
+                ownPkg
+            )
+        )
+
+        // 2. PlaybackState.actions validation rejects null/zero/missing action bits and accepts supported bits
+        val cmd = com.example.service.LyricsNotificationListenerService.Companion.TransportCommand.SEEK_TO
+        assertFalse(
+            com.example.service.LyricsNotificationListenerService.supportsTransportAction(
+                null,
+                android.media.session.PlaybackState.ACTION_SEEK_TO,
+                cmd
+            )
+        )
+        assertFalse(
+            com.example.service.LyricsNotificationListenerService.supportsTransportAction(
+                android.media.session.PlaybackState.STATE_PLAYING,
+                android.media.session.PlaybackState.ACTION_PLAY_PAUSE,
+                cmd
+            )
+        )
+        assertTrue(
+            com.example.service.LyricsNotificationListenerService.supportsTransportAction(
+                android.media.session.PlaybackState.STATE_PLAYING,
+                android.media.session.PlaybackState.ACTION_SEEK_TO,
+                cmd
+            )
+        )
+        assertTrue(
+            com.example.service.LyricsNotificationListenerService.supportsTransportAction(
+                android.media.session.PlaybackState.STATE_PLAYING,
+                android.media.session.PlaybackState.ACTION_PLAY_PAUSE,
+                com.example.service.LyricsNotificationListenerService.Companion.TransportCommand.PLAY_PAUSE
+            )
+        )
+        assertFalse(
+            com.example.service.LyricsNotificationListenerService.supportsTransportAction(
+                android.media.session.PlaybackState.STATE_PLAYING,
+                android.media.session.PlaybackState.ACTION_PLAY,
+                com.example.service.LyricsNotificationListenerService.Companion.TransportCommand.PLAY_PAUSE
+            )
+        )
+        assertTrue(
+            com.example.service.LyricsNotificationListenerService.supportsTransportAction(
+                android.media.session.PlaybackState.STATE_PAUSED,
+                android.media.session.PlaybackState.ACTION_PLAY,
+                com.example.service.LyricsNotificationListenerService.Companion.TransportCommand.PLAY_PAUSE
+            )
+        )
+        assertFalse(
+            com.example.service.LyricsNotificationListenerService.supportsTransportAction(
+                android.media.session.PlaybackState.STATE_PLAYING,
+                android.media.session.PlaybackState.ACTION_PLAY_PAUSE,
+                com.example.service.LyricsNotificationListenerService.Companion.TransportCommand.SKIP_NEXT
+            )
+        )
+        assertTrue(
+            com.example.service.LyricsNotificationListenerService.supportsTransportAction(
+                android.media.session.PlaybackState.STATE_PLAYING,
+                android.media.session.PlaybackState.ACTION_SKIP_TO_NEXT,
+                com.example.service.LyricsNotificationListenerService.Companion.TransportCommand.SKIP_NEXT
+            )
+        )
+        assertTrue(
+            com.example.service.LyricsNotificationListenerService.supportsTransportAction(
+                android.media.session.PlaybackState.STATE_PLAYING,
+                android.media.session.PlaybackState.ACTION_SKIP_TO_PREVIOUS,
+                com.example.service.LyricsNotificationListenerService.Companion.TransportCommand.SKIP_PREVIOUS
+            )
+        )
+
+        // 3. LyricsEngine forwards commands to MediaTransportBridge even when syncSource == BUILT_IN
+        val app = RuntimeEnvironment.getApplication() as LyricFlowApp
+        val engine = app.lyricsEngine
+        var toggleCalls = 0
+        var prevCalls = 0
+        var nextCalls = 0
+        val seekTargets = mutableListOf<Long>()
+        var bridgeShouldSucceed = true
+
+        val testBridge = object : com.example.engine.MediaTransportBridge {
+            override fun togglePlayPause(): Boolean {
+                toggleCalls++
+                return bridgeShouldSucceed
+            }
+            override fun skipToPrevious(): Boolean {
+                prevCalls++
+                return bridgeShouldSucceed
+            }
+            override fun skipToNext(): Boolean {
+                nextCalls++
+                return bridgeShouldSucceed
+            }
+            override fun seekTo(positionMs: Long): Boolean {
+                seekTargets.add(positionMs)
+                return bridgeShouldSucceed
+            }
+            override fun activeSessionPackageName(): String = "com.spotify.music"
+        }
+
+        val sampleDoc = LyricsDocument(
+            id = 42L,
+            title = "測試曲目",
+            artist = "測試歌手",
+            durationMs = 180_000L,
+            lines = listOf(
+                LyricLine(startMs = 5_000L, endMs = 12_000L, text = "第一句歌詞"),
+                LyricLine(startMs = 20_000L, endMs = 30_000L, text = "第二句歌詞"),
+                LyricLine(startMs = 65_000L, endMs = 75_000L, text = "第三句歌詞")
+            )
+        )
+
+        engine.registerMediaTransportBridge(testBridge)
+        // Load as BUILT_IN to prove controls are NO LONGER blocked by syncSource == BUILT_IN!
+        engine.loadDocument(sampleDoc, autoPlay = false, source = com.example.data.model.SyncSource.BUILT_IN, initialPositionMs = 5_000L)
+        assertEquals(com.example.data.model.SyncSource.BUILT_IN, engine.state.value.syncSource)
+        assertEquals("com.spotify.music", engine.state.value.controlledSessionPackage)
+
+        engine.togglePlayPause()
+        engine.previousTrack()
+        engine.nextTrack()
+        engine.jumpToLine(2) // startMs = 65_000L
+
+        assertEquals("togglePlayPause must forward to bridge even in BUILT_IN", 1, toggleCalls)
+        assertEquals("previousTrack must forward to bridge even in BUILT_IN", 1, prevCalls)
+        assertEquals("nextTrack must forward to bridge even in BUILT_IN", 1, nextCalls)
+        assertEquals("jumpToLine(2) must forward seekTo(65000) to bridge", listOf(65_000L), seekTargets)
+        assertEquals(65_000L, engine.state.value.positionMs)
+        assertEquals(2, engine.state.value.currentLineIndex)
+
+        // 4. Seek grace protects against stale Spotify position within 900ms, then commits confirmed position
+        engine.onSystemMediaUpdated(
+            packageName = "com.spotify.music",
+            title = "測試曲目",
+            artist = "測試歌手",
+            durationMs = 180_000L,
+            positionMs = 6_000L,
+            isPlaying = true,
+            playbackSpeed = 1f
+        )
+        // Reload document on SYSTEM_MEDIA track and tap line 2 (65_000ms)
+        engine.loadDocument(sampleDoc, autoPlay = true, source = com.example.data.model.SyncSource.SYSTEM_MEDIA, initialPositionMs = 6_000L, isFromAutoMediaFetch = true)
+        engine.jumpToLine(2)
+        assertEquals(65_000L, engine.state.value.positionMs)
+
+        // Stale position (6_500ms) arrives immediately within 900ms grace -> must NOT pull back to 6_500ms!
+        engine.onSystemMediaUpdated(
+            packageName = "com.spotify.music",
+            title = "測試曲目",
+            artist = "測試歌手",
+            durationMs = 180_000L,
+            positionMs = 6_500L,
+            isPlaying = true,
+            playbackSpeed = 1f
+        )
+        assertTrue(
+            "Stale pre-seek position must be ignored within 900ms seek grace (got ${engine.state.value.positionMs})",
+            engine.state.value.positionMs >= 64_500L
+        )
+
+        // Confirmed post-seek position (65_200ms) arrives -> must commit cleanly
+        engine.onSystemMediaUpdated(
+            packageName = "com.spotify.music",
+            title = "測試曲目",
+            artist = "測試歌手",
+            durationMs = 180_000L,
+            positionMs = 65_200L,
+            isPlaying = true,
+            playbackSpeed = 1f
+        )
+        assertEquals(65_200L, engine.state.value.positionMs)
+        assertEquals(2, engine.state.value.currentLineIndex)
+
+        // 5. When bridge returns false, togglePlayPause falls back to local built-in playback cleanly
+        bridgeShouldSucceed = false
+        engine.loadDocument(sampleDoc, autoPlay = false, source = com.example.data.model.SyncSource.BUILT_IN, initialPositionMs = 10_000L)
+        assertFalse(engine.state.value.isPlaying)
+        engine.togglePlayPause()
+        assertTrue("When bridge returns false, built-in fallback must toggle local isPlaying", engine.state.value.isPlaying)
+
+        // Cleanup bridge
+        engine.registerMediaTransportBridge(null)
+        assertNull(engine.state.value.controlledSessionPackage)
+    }
 }
 

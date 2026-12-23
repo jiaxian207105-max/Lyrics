@@ -1490,6 +1490,7 @@ fun LyricsStageScreen(
             onCopyTextMessage = onCopyTextMessage,
             liveBeatValue = liveBeatValue,
             hasCoverArt = state.coverArtBitmap != null && !state.coverArtBitmap.isRecycled,
+            controlledSessionPackage = state.controlledSessionPackage,
             outputDeviceLabel = outputDeviceLabel,
             activeRhythmSourceLabel = activeRhythmSourceLabel,
             onRhythmSourceModeChange = onRhythmSourceModeChange,

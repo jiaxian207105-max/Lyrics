@@ -524,6 +524,7 @@ fun HomeScreen(
             onSaveCustomLrc = onSaveCustomLrc,
             onAdjustOffset = onAdjustOffset,
             hasCoverArt = state.coverArtBitmap != null && !state.coverArtBitmap.isRecycled,
+            controlledSessionPackage = state.controlledSessionPackage,
             outputDeviceLabel = outputDeviceLabel,
             activeRhythmSourceLabel = activeRhythmSourceLabel,
             onRhythmSourceModeChange = onRhythmSourceModeChange
