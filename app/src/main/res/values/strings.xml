@@ -1,0 +1,56 @@
+<resources>
+    <string name="app_name">詞韻</string>
+    <string name="app_subtitle">多端同步歌詞引擎</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">首頁</string>
+    <string name="nav_stage">歌詞舞台</string>
+    <string name="nav_library">搜尋曲庫</string>
+    <string name="nav_surfaces">多端顯示</string>
+
+    <!-- Widget -->
+    <string name="widget_label_standard">詞韻 · 經典歌詞 (4×2 可縮放)</string>
+    <string name="widget_label_bar">詞韻 · 單行歌詞條 (4×1 可縮放)</string>
+    <string name="widget_label_large">詞韻 · 大字舞台 (4×4 可縮放)</string>
+    <string name="widget_description">在桌面即時顯示同步歌詞，支援 2×1 到 5×5 自由縮放與多種背景</string>
+    <string name="widget_bar_description">極簡單行橫幅歌詞條，適合放在桌面頂部或底部（可自由縮放）</string>
+    <string name="widget_large_description">寬敞大字多行同步歌詞舞台，搭配封面模糊或極光背景（可自由縮放）</string>
+    <string name="widget_empty_title">詞韻同步歌詞</string>
+    <string name="widget_empty_line">點擊開啟詞韻開始同步歌詞</string>
+    <string name="widget_pin_button">一鍵加入桌面</string>
+    <string name="widget_pin_success">已送出加入桌面請求，請在系統彈窗中確認</string>
+    <string name="widget_pin_unsupported">請在手機桌面長按空白處 → 小工具 → 選擇「詞韻」加入</string>
+    <string name="widget_update_now">立即同步小工具</string>
+
+    <!-- Live Notification -->
+    <string name="notif_channel_name">即時同步歌詞</string>
+    <string name="notif_channel_desc">在通知欄與狀態列即時顯示目前播放的同步歌詞</string>
+    <string name="notif_action_prev">上一首</string>
+    <string name="notif_action_play">播放</string>
+    <string name="notif_action_pause">暫停</string>
+    <string name="notif_action_next">下一首</string>
+    <string name="notif_action_pip">子母畫面</string>
+    <string name="notif_action_stop">關閉</string>
+    <string name="notif_permission_needed">需要通知權限才能在通知欄顯示即時歌詞</string>
+
+    <!-- PiP -->
+    <string name="pip_title">子母畫面歌詞</string>
+    <string name="pip_launch">開啟子母畫面</string>
+    <string name="pip_unsupported">此裝置不支援子母畫面模式</string>
+
+    <!-- Accessibility Content Descriptions -->
+    <string name="cd_play_pause">播放或暫停</string>
+    <string name="cd_prev_track">上一首歌曲</string>
+    <string name="cd_next_track">下一首歌曲</string>
+    <string name="cd_enter_pip">開啟子母畫面歌詞</string>
+    <string name="cd_toggle_live_notif">切換即時通知歌詞</string>
+    <string name="cd_add_widget">加入桌面歌詞小工具</string>
+    <string name="cd_import_lrc">匯入 LRC 歌詞檔案</string>
+    <string name="cd_search">搜尋歌曲歌詞</string>
+    <string name="cd_clear_search">清除搜尋文字</string>
+    <string name="cd_delete_track">刪除歌曲</string>
+    <string name="cd_edit_lrc">編輯歌詞</string>
+    <string name="cd_offset_minus">歌詞提前 0.5 秒</string>
+    <string name="cd_offset_plus">歌詞延後 0.5 秒</string>
+    <string name="cd_chinese_convert">切換繁簡轉換</string>
+</resources>

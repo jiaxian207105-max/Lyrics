@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+
+    <application
+        android:name=".LyricFlowApp"
+        android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.MyApplication">
+
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:supportsPictureInPicture="true"
+            android:theme="@style/Theme.MyApplication">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="lyricflow"
+                    android:host="spotify-callback" />
+            </intent-filter>
+        </activity>
+
+        <!-- Home Screen Synced Lyrics Widget (Standard 4x2, resizable 2x1–5x5) -->
+        <receiver
+            android:name=".widget.LyricsAppWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_label_standard">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/lyrics_widget_info" />
+        </receiver>
+
+        <!-- Home Screen Synced Lyrics Widget (Compact 4x1 Bar, resizable 2x1–5x2) -->
+        <receiver
+            android:name=".widget.LyricsBarWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_label_bar">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/lyrics_widget_bar_info" />
+        </receiver>
+
+        <!-- Home Screen Synced Lyrics Widget (Large 4x4 Stage, resizable 3x2–5x5) -->
+        <receiver
+            android:name=".widget.LyricsLargeWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_label_large">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/lyrics_widget_large_info" />
+        </receiver>
+
+        <!-- Unified Playback Control Receiver for Widget, Live Notification, and PiP -->
+        <receiver
+            android:name=".service.LiveLyricsControlReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.example.action.LYRIC_PLAY_PAUSE" />
+                <action android:name="com.example.action.LYRIC_PREV_TRACK" />
+                <action android:name="com.example.action.LYRIC_NEXT_TRACK" />
+                <action android:name="com.example.action.STOP_LIVE_NOTIF" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Live Notification Foreground Service -->
+        <service
+            android:name=".service.LiveLyricsService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <!-- System Music Player MediaSession Listener (Optional Auto-Sync) -->
+        <service
+            android:name=".service.LyricsNotificationListenerService"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+    </application>
+
+</manifest>

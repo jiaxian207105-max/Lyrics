@@ -1,0 +1,6 @@
+{
+  "name": "詞韻",
+  "description": "支援桌面小工具、即時通知與子母畫面的同步歌詞播放器",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

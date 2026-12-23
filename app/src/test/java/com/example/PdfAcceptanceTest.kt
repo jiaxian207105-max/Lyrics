@@ -1,0 +1,207 @@
+package com.example
+
+import com.example.data.lyrics.ChineseConverter
+import com.example.data.lyrics.LyricifyFormatDecoders
+import com.example.data.lyrics.LyricsParser
+import com.example.data.model.ChineseConversionMode
+import com.example.data.model.DisplayPreferences
+import com.example.data.model.LyricSourceConfig
+import com.example.data.model.LyricsProviderFilter
+import com.example.data.remote.BetterLyricsProvider
+import com.example.data.remote.BiniLyricsProvider
+import com.example.data.remote.MultiSourceLyricsProvider
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class PdfAcceptanceTest {
+
+    private data class TrackSpec(
+        val id: String,
+        val title: String,
+        val artist: String,
+        val album: String,
+        val durationSec: Long
+    )
+
+    private fun wordOnlyPrefs(): DisplayPreferences {
+        val configs = LyricSourceConfig.defaults().map { cfg ->
+            if (cfg.provider == LyricsProviderFilter.LRCLIB) {
+                cfg.copy(enabled = false, wordByWordEnabled = false)
+            } else {
+                cfg
+            }
+        }
+        return DisplayPreferences(
+            preferWordByWordLyrics = true,
+            sourceConfigs = configs
+        )
+    }
+
+    @Test
+    fun unitChecks_ttmlLineReject_perTokenOpenCC_noFakeSyllables() {
+        // 1. Line TTML must be rejected when word timing is required
+        val lineTtml = """
+            <tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="Line">
+              <body><div>
+                <p begin="00:01.000" end="00:04.000">這是一行逐行歌詞</p>
+                <p begin="00:04.500" end="00:08.000">不可以假裝成逐字</p>
+              </div></body>
+            </tt>
+        """.trimIndent()
+        val timingAttr = LyricifyFormatDecoders.extractTtmlTimingAttribute(lineTtml)
+        assertEquals("line", timingAttr.lowercase())
+        val lineEntries = LyricifyFormatDecoders.parseTtmlDocumentEntries(lineTtml)
+        assertTrue("Line TTML must produce 0 word syllables", lineEntries.all { it.syllables.isEmpty() })
+
+        // 2. Prefix-independent lrc:timing="Word" parsing with tail spaces + x-bg separation
+        val lrcTimingWordTtml = """
+            <tt xmlns="http://www.w3.org/ns/ttml" xmlns:lrc="http://lrc.red/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" lrc:timing="Word" xml:lang="zh-Hant">
+              <head><metadata><transliterations><p>pinyin should be ignored</p></transliterations></metadata></head>
+              <body><div>
+                <p begin="21.436" end="30.079">
+                  <span begin="21.436" end="24.063">三番故里</span>
+                  <span begin="24.745" end="26.673">窗外雨滴打破</span>
+                  <span begin="26.673" end="28.472">細碎的</span>
+                  <span begin="28.472" end="29.100">玻</span>
+                  <span begin="29.100" end="30.079">璃</span>
+                  <span ttm:role="x-bg" begin="28.000" end="30.000">和聲</span>
+                </p>
+              </div></body>
+            </tt>
+        """.trimIndent()
+        assertEquals("word", LyricifyFormatDecoders.extractTtmlTimingAttribute(lrcTimingWordTtml).lowercase())
+        val wordEntries = LyricifyFormatDecoders.parseTtmlDocumentEntries(lrcTimingWordTtml)
+        assertEquals(1, wordEntries.size)
+        val first = wordEntries.first()
+        assertEquals(21436L, first.startMs)
+        assertEquals(30079L, first.explicitEndMs)
+        assertEquals(5, first.syllables.size)
+        assertFalse("Background vocals must not bleed into main text", first.text.contains("和聲"))
+        assertTrue("Background vocals preserved separately", first.backgroundText?.contains("和聲") == true)
+
+        // 3. Per-token OpenCC conversion preserves exact token boundaries & timestamps
+        val simpTtml = """
+            <tt xmlns="http://www.w3.org/ns/ttml" lrc:timing="Word" xmlns:lrc="http://lrc.red/ttml">
+              <body><div>
+                <p begin="1.000" end="3.000">
+                  <span begin="1.000" end="1.500">这</span>
+                  <span begin="1.500" end="2.000">爱</span>
+                  <span begin="2.000" end="3.000">错过</span>
+                </p>
+              </div></body>
+            </tt>
+        """.trimIndent()
+        val simpParsed = LyricifyFormatDecoders.parseTtmlDocumentEntries(simpTtml).first()
+        val convertedTokens = simpParsed.syllables.map { syl ->
+            syl.copy(text = ChineseConverter.convert(syl.text, ChineseConversionMode.TRADITIONAL))
+        }
+        assertEquals(simpParsed.syllables.size, convertedTokens.size)
+        convertedTokens.forEachIndexed { idx, tok ->
+            assertEquals(simpParsed.syllables[idx].startMs, tok.startMs)
+            assertEquals(simpParsed.syllables[idx].endMs, tok.endMs)
+        }
+        assertEquals("這愛錯過", convertedTokens.joinToString("") { it.text })
+
+        // 4. Plain line-synced LRC produces zero fake word syllables
+        val plainLrc = "[00:10.00]沒有逐字時間軸\n[00:15.00]必須維持整行高亮"
+        val doc = LyricsParser.parse(plainLrc)
+        assertFalse("Line-synced doc must not claim word timing", doc.hasWordTiming)
+        assertTrue("Line-synced doc must have zero fake syllables", doc.lines.all { it.syllables.isEmpty() })
+    }
+
+    @Test
+    fun liveAcceptance_all7Tracks_andZeroLrclibWhenDisabled() = runBlocking {
+        val prefs = wordOnlyPrefs()
+        assertFalse("LRCLIB must be disabled in prefs", prefs.lineSourcesEnabled)
+
+        val tracks = listOf(
+            TrackSpec("T1", "在這座城市遺失了你", "告五人", "運氣來得若有似無", 357L),
+            TrackSpec("T2", "帶你飛", "告五人", "", 232L),
+            TrackSpec("T3", "你所到之處（就下雨）", "告五人", "", 240L),
+            TrackSpec("T4", "一念之間", "告五人", "", 288L),
+            TrackSpec("T5", "在這裡等你", "告五人", "在這裡等你", 286L),
+            TrackSpec("T6", "如果沒有那麼多如果", "PA PUN BAND", "", 0L),
+            TrackSpec("T7a", "愛情的大壞蛋", "美秀集團", "", 0L),
+            TrackSpec("T7b", "我沒有用，沒辦法給你想要的生活", "PA PUN BAND", "", 0L)
+        )
+
+        println("===== PDF ACCEPTANCE LIVE REPORT START =====")
+        for (t in tracks) {
+            val durMs = t.durationSec * 1000L
+
+            // Check BiniLyrics directly for T1–T4
+            if (t.id in setOf("T1", "T2", "T3", "T4")) {
+                val bini = BiniLyricsProvider.findBestForMediaWithLog(
+                    title = t.title,
+                    artist = t.artist,
+                    album = t.album,
+                    durationMs = durMs,
+                    allowWordByWord = true,
+                    requireWordTiming = true
+                )
+                val log = bini.log
+                println("DIRECT_BINI|${t.id}|q=${log.query}|http=${log.httpStatus}|count=${log.resultCount}|sel=${log.selectedTitle}|timing=${log.timingType}|lines=${log.lineCount}|words=${log.wordCount}|acc=${log.accepted}|reason=${log.reason}")
+                if (t.id == "T1" && bini.lyrics != null) {
+                    val parsed = LyricsParser.parse(bini.lyrics.rawLyrics)
+                    val firstLine = parsed.lines.firstOrNull { !it.isInstrumental }
+                    println("T1_FIRST_LINE|lines=${parsed.lines.size}|firstStart=${firstLine?.startMs}|firstEnd=${firstLine?.endMs}|firstText=${firstLine?.text}|firstWords=${firstLine?.syllables?.size}")
+                }
+                if (t.id == "T3" && bini.lyrics != null) {
+                    val parsed = LyricsParser.parse(bini.lyrics.rawLyrics)
+                    val firstLine = parsed.lines.firstOrNull { !it.isInstrumental }
+                    println("T3_FIRST_LINE|lines=${parsed.lines.size}|firstStart=${firstLine?.startMs}|firstEnd=${firstLine?.endMs}|firstText=${firstLine?.text}")
+                }
+            }
+
+            // Full autoFetch pipeline with line sources disabled
+            val outcome = MultiSourceLyricsProvider.autoFetchBestForMediaWithLogs(
+                title = t.title,
+                artist = t.artist,
+                durationMs = durMs,
+                prefs = prefs,
+                album = t.album
+            )
+            val chosen = outcome.lyrics
+            val chosenParsed = chosen?.let { LyricsParser.parse(it.rawLyrics) }
+            val chosenLineCount = chosenParsed?.lines?.size ?: 0
+            val chosenWordCount = chosenParsed?.lines?.sumOf { it.syllables.size } ?: 0
+            println("AUTO_RESULT|${t.id}|${t.title}|${t.artist}|chosen=${chosen?.sourceLabel ?: "NONE"}|hasWord=${chosen?.hasWordTiming ?: false}|lines=$chosenLineCount|words=$chosenWordCount")
+
+            outcome.logs.forEach { lg ->
+                println("  LOG|${t.id}|src=${lg.source}|q=${lg.query}|http=${lg.httpStatus}|cnt=${lg.resultCount}|sel=${lg.selectedTitle}|timing=${lg.timingType}|lines=${lg.lineCount}|words=${lg.wordCount}|acc=${lg.accepted}|reason=${lg.reason}")
+                assertFalse(
+                    "LRCLIB / api.lrc.cx MUST NEVER be queried when lineSourcesEnabled == false (saw ${lg.source})",
+                    lg.source.contains("lrclib", ignoreCase = true) || lg.query.contains("lrc.cx", ignoreCase = true)
+                )
+            }
+
+            // T5 specific assertions: BetterLyrics TTML or QQ QRC must succeed
+            if (t.id == "T5") {
+                val blTtml = BetterLyricsProvider.fetchTtmlWithDiagnostics(t.title, t.artist, t.album, durMs)
+                val blQq = BetterLyricsProvider.fetchQqQrcWithDiagnostics(t.title, t.artist, t.album, durMs)
+                println("T5_BL_TTML|http=${blTtml.diagnostic.httpStatus}|words=${blTtml.diagnostic.syllableCount}|reason=${blTtml.diagnostic.reason}")
+                println("T5_BL_QQ|http=${blQq.diagnostic.httpStatus}|words=${blQq.diagnostic.syllableCount}|reason=${blQq.diagnostic.reason}")
+                assertTrue("T5 must match at least one of BetterLyrics TTML or QQ QRC", blTtml.lyrics != null || blQq.lyrics != null)
+            }
+
+            // T1 assertion
+            if (t.id == "T1") {
+                assertNotNull("T1 must return BiniLyrics word-synced lyrics", chosen)
+                assertTrue("T1 must be word-timed", chosen!!.hasWordTiming)
+            }
+
+            // T6 assertion: never return fake word lyrics from Line TTML
+            if (t.id == "T6" && chosen != null) {
+                assertTrue("T6 accepted result must genuinely be word-timed", chosen.hasWordTiming && chosenWordCount > 0)
+            }
+        }
+        println("===== PDF ACCEPTANCE LIVE REPORT END =====")
+    }
+}
