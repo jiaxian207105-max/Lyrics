@@ -9,12 +9,14 @@
     <string name="nav_surfaces">多端顯示</string>
 
     <!-- Widget -->
-    <string name="widget_label_lyrics">詞韻 · 歌詞小工具</string>
-    <string name="widget_label_vinyl">詞韻 · 黑膠轉盤小工具</string>
-    <string name="widget_label_control">詞韻 · 播放控制小工具</string>
-    <string name="widget_description">在桌面即時顯示專輯封面模糊背景、當前歌詞與下一行／翻譯</string>
-    <string name="widget_vinyl_description">黑膠唱片轉盤搭配真實專輯封面、即時歌詞與點按播放控制</string>
-    <string name="widget_control_description">顯示專輯封面、歌曲資訊、當前歌詞與上一首／播放暫停／下一首三鍵</string>
+    <string name="widget_label_lyrics">詞韻 · 純歌詞</string>
+    <string name="widget_label_vinyl">詞韻 · 黑膠歌詞</string>
+    <string name="widget_label_control">詞韻 · 播放狀態</string>
+    <string name="widget_label_stage">詞韻 · 大版面歌詞</string>
+    <string name="widget_description">4×1 精簡純歌詞條，可依長按設定切換對齊、字級、第二行與主題色</string>
+    <string name="widget_vinyl_description">4×2 歌名＋歌詞＋黑膠唱片轉盤，支援左右位置與黑膠大小獨立調整</string>
+    <string name="widget_control_description">4×2 播放狀態卡，含專輯封面、歌名歌手、即時進度條與播放控制鍵</string>
+    <string name="widget_stage_description">4×4 大版面多行歌詞舞台，置中／對齊多行顯示搭配底部歌名與控制列</string>
     <string name="widget_empty_title">詞韻同步歌詞</string>
     <string name="widget_empty_line">點擊開啟詞韻開始同步歌詞</string>
     <string name="widget_pin_button">一鍵加入桌面</string>
@@ -56,4 +58,8 @@
     <string name="widget_config_title">小工具設定</string>
     <string name="cd_widget_refresh">重新整理歌詞</string>
     <string name="cd_widget_settings">設定此小工具</string>
+    <string name="cd_album_cover">專輯封面</string>
+    <string name="widget_placeholder_lyric">開啟播放器即可即時同步歌詞</string>
+    <string name="widget_refresh_cd">重新整理小工具歌詞</string>
+    <string name="widget_settings_cd">設定此小工具</string>
 </resources>

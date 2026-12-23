@@ -48,7 +48,8 @@ object WidgetBackgroundRenderer {
         widthDp: Int,
         heightDp: Int,
         coverBitmap: Bitmap?,
-        coverVersion: Int
+        coverVersion: Int,
+        bgDimOpacity: Float = 0.08f
     ): Bitmap {
         val safeW = widthDp.coerceIn(110, 480)
         val safeH = heightDp.coerceIn(44, 480)
@@ -56,9 +57,10 @@ object WidgetBackgroundRenderer {
         val pxW = (safeW * scale).roundToInt().coerceIn(120, 420)
         val pxH = (safeH * scale).roundToInt().coerceIn(48, 420)
         val radiusPx = (cornerRadiusDp.coerceIn(0f, 36f) * scale).coerceAtMost(minOf(pxW, pxH) / 2f)
+        val dimClamped = bgDimOpacity.coerceIn(0f, 0.72f)
         val validCover = coverBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
         val coverKey = if (validCover != null && themeColor == WidgetInstanceThemeColor.COVER) coverVersion else 0
-        val cacheKey = "inst|${themeColor.name}|${cornerRadiusDp.roundToInt()}|${pxW}x${pxH}|$coverKey"
+        val cacheKey = "inst|${themeColor.name}|${cornerRadiusDp.roundToInt()}|${(dimClamped * 100).roundToInt()}|${pxW}x${pxH}|$coverKey"
 
         getCachedBg(cacheKey)?.let { return it }
 
@@ -68,11 +70,11 @@ object WidgetBackgroundRenderer {
 
         when (themeColor) {
             WidgetInstanceThemeColor.COVER -> {
-                drawAlbumBlur(canvas, rect, radiusPx, 255, validCover, scrimFactor = 0.08f)
+                drawAlbumBlur(canvas, rect, radiusPx, 255, validCover, scrimFactor = dimClamped)
             }
             WidgetInstanceThemeColor.DARK -> {
                 drawGradientCard(
-                    canvas, rect, radiusPx, 245,
+                    canvas, rect, radiusPx, 248,
                     intArrayOf(
                         Color.parseColor("#131520"),
                         Color.parseColor("#1C1F2E"),
@@ -80,6 +82,12 @@ object WidgetBackgroundRenderer {
                     )
                 )
                 drawSoftOrb(canvas, rect, radiusPx, pxW * 0.85f, pxH * 0.18f, max(pxW, pxH) * 0.55f, Color.parseColor("#5C6BC0"), 42)
+                if (dimClamped > 0.01f) {
+                    val dimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.argb((dimClamped * 165f).roundToInt().coerceIn(0, 180), 6, 8, 12)
+                    }
+                    canvas.drawRoundRect(rect, radiusPx, radiusPx, dimPaint)
+                }
             }
             WidgetInstanceThemeColor.PINK_YELLOW -> {
                 drawGradientCard(
@@ -92,6 +100,12 @@ object WidgetBackgroundRenderer {
                 )
                 drawSoftOrb(canvas, rect, radiusPx, pxW * 0.16f, pxH * 0.22f, max(pxW, pxH) * 0.62f, Color.parseColor("#FF4F93"), 95)
                 drawSoftOrb(canvas, rect, radiusPx, pxW * 0.86f, pxH * 0.84f, max(pxW, pxH) * 0.58f, Color.parseColor("#FFE066"), 85)
+                if (dimClamped > 0.01f) {
+                    val dimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.argb((dimClamped * 190f).roundToInt().coerceIn(0, 180), 10, 8, 14)
+                    }
+                    canvas.drawRoundRect(rect, radiusPx, radiusPx, dimPaint)
+                }
             }
             WidgetInstanceThemeColor.LIGHT -> {
                 drawGradientCard(
@@ -102,6 +116,12 @@ object WidgetBackgroundRenderer {
                         Color.parseColor("#EAE2D6")
                     )
                 )
+                if (dimClamped > 0.01f) {
+                    val dimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.argb((dimClamped * 120f).roundToInt().coerceIn(0, 140), 28, 26, 24)
+                    }
+                    canvas.drawRoundRect(rect, radiusPx, radiusPx, dimPaint)
+                }
             }
         }
 
@@ -541,8 +561,14 @@ object WidgetBackgroundRenderer {
         if (src == null) {
             drawGradientCard(
                 canvas, rect, radius, alphaInt,
-                intArrayOf(Color.parseColor("#1A2242"), Color.parseColor("#2F2250"), Color.parseColor("#1D3354"))
+                intArrayOf(Color.parseColor("#1E2026"), Color.parseColor("#2A2D36"), Color.parseColor("#181A20"))
             )
+            if (scrimFactor > 0.01f) {
+                val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb((alphaInt * scrimFactor).roundToInt().coerceIn(0, 220), 10, 12, 16)
+                }
+                canvas.drawRoundRect(rect, radius, radius, scrimPaint)
+            }
             return
         }
 

@@ -150,11 +150,23 @@ enum class PipAspectMode(val label: String, val ratioWidth: Int, val ratioHeight
     WIDE_BAR_21_9("橫幅歌詞條", 21, 9)
 }
 
-enum class PipStyleMode(val label: String) {
-    FLOATING_BAR("浮動歌詞條"),
-    COMPACT_CARD("精簡卡片"),
-    VINYL_CARD("黑膠唱片卡"),
-    FULL_LYRICS_CARD("全屏歌詞卡")
+enum class PipStyleMode(
+    val label: String,
+    val ratioWidth: Int,
+    val ratioHeight: Int,
+    val previewAspect: Float,
+    val subtitle: String
+) {
+    ULTRA_WIDE_BAR("超寬扁條", 239, 100, 2.39f, "2.39:1 超寬單行扁條 · 可開關歌名／封面與調整大小（含播放控制）"),
+    COMPACT_CARD("精簡卡片", 185, 100, 1.85f, "橫向大封面卡片 · 可開關歌名／封面與調整封面大小"),
+    VINYL_CARD("黑膠唱片卡", 175, 100, 1.75f, "橫向旋轉黑膠 · 可開關歌名／封面與調整唱片大小"),
+    FULL_LYRICS_CARD("全屏歌詞卡", 100, 150, 0.72f, "直向多行歌詞 · 上下漸淡遮罩");
+
+    companion object {
+        fun fromStoredName(name: String?): PipStyleMode {
+            return entries.firstOrNull { it.name == name } ?: COMPACT_CARD
+        }
+    }
 }
 
 enum class PipSecondLineMode(val label: String) {
@@ -232,8 +244,18 @@ enum class StageLineSpacing(val label: String, val spacingDp: Int) {
 }
 
 enum class StageBackgroundStyle(val label: String, val subtitle: String) {
-    APPLE_MESH("Apple 流光", "經典旋轉專輯暈染與柔光球體"),
-    PEAR_WALL("Pear Wall 流體網格", "多節點動態網格與稜鏡光暈")
+    APPLE_MUSIC("Apple Music 風格", "封面五色柔和霧面流動光暈"),
+    COVER_BLUR("封面模糊", "專輯封面高斯模糊搭配霧面漸層"),
+    RHYTHM_PULSE("節奏律動", "依音樂律動多來源即時縮放與光暈呼吸");
+
+    companion object {
+        fun fromStoredName(name: String?): StageBackgroundStyle = when (name?.trim()?.uppercase()) {
+            "APPLE_MUSIC", "APPLE_MESH" -> APPLE_MUSIC
+            "COVER_BLUR" -> COVER_BLUR
+            "RHYTHM_PULSE", "PEAR_WALL" -> RHYTHM_PULSE
+            else -> APPLE_MUSIC
+        }
+    }
 }
 
 enum class LyricFontPreset(val label: String) {
@@ -290,6 +312,14 @@ enum class RhythmSourceType(val label: String) {
     MEDIA_AUDIO("媒體聲音"),
     BEAT_GRID("節拍推估"),
     OFF("已關閉")
+}
+
+enum class RhythmSourceMode(val label: String, val subtitle: String) {
+    AUTO("自動", "依序嘗試 Visualizer → 逐字時間 → 輸出裝置 → BPM"),
+    VISUALIZER("Visualizer", "系統 session 0 輸出混音（需授權）"),
+    LYRIC_TIMING("逐字時間", "依播放位置與歌詞起始時間節拍推估"),
+    AUDIO_DEVICE("輸出裝置", "依 AudioManager／輸出裝置類型調變"),
+    BPM_GRID("BPM 網格", "穩定內建節拍推估")
 }
 
 /**
@@ -393,7 +423,8 @@ data class DisplayPreferences(
     val stageFontWeightValue: Int = 800,
     val stageLetterSpacingEm: Float = 0.01f,
     val stageLineHeightMultiplier: Float = 1.25f,
-    val stageBackgroundStyle: StageBackgroundStyle = StageBackgroundStyle.APPLE_MESH,
+    val stageBackgroundStyle: StageBackgroundStyle = StageBackgroundStyle.APPLE_MUSIC,
+    val pipBackgroundStyle: StageBackgroundStyle = StageBackgroundStyle.APPLE_MUSIC,
     val liquidGlassStrength: Float = 0.65f,
     val hdrGlowIntensity: Float = 0.65f,
     val bluetoothLyricsEnabled: Boolean = false,
@@ -410,17 +441,21 @@ data class DisplayPreferences(
     val widgetShowSecondLine: Boolean = true,
     val widgetShowTranslation: Boolean = true,
     val pipAspectMode: PipAspectMode = PipAspectMode.WIDE_BAR_21_9,
-    val pipStyleMode: PipStyleMode = PipStyleMode.FLOATING_BAR,
+    val pipStyleMode: PipStyleMode = PipStyleMode.COMPACT_CARD,
     val pipSecondLineMode: PipSecondLineMode = PipSecondLineMode.NEXT_LINE,
     val pipCornerRadiusDp: Float = 18f,
+    val pipCoverSizeDp: Float = 108f,
     val autoEnterPip: Boolean = true,
     val pipFontSizeSp: Float = 18f,
     val pipTextAlign: WidgetTextAlign = WidgetTextAlign.CENTER,
     val pipAccentColor: WidgetAccentColor = WidgetAccentColor.PURE_WHITE,
     val pipShowTranslation: Boolean = false,
+    val pipShowTitle: Boolean = true,
+    val pipShowCover: Boolean = true,
     val pipShowBackground: Boolean = true,
     val pipBgDimOpacity: Float = 0.22f,
     val pipWordByWord: Boolean = true,
+    val rhythmSourceMode: RhythmSourceMode = RhythmSourceMode.AUTO,
     val chineseMode: ChineseConversionMode = ChineseConversionMode.TRADITIONAL,
     val lyricOffsetMs: Long = 0L,
     val globalLyricDelayMs: Long = 0L,

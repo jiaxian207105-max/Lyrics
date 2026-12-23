@@ -189,7 +189,7 @@ fun AppleMusicIosClassicBackground(
     playbackPositionMs: Long = 0L,
     lyricLines: List<LyricLine> = emptyList(),
     trackKey: String = "",
-    backgroundStyle: StageBackgroundStyle = StageBackgroundStyle.APPLE_MESH,
+    backgroundStyle: StageBackgroundStyle = StageBackgroundStyle.APPLE_MUSIC,
     isTransitioning: Boolean = false,
     onBeatValueUpdated: ((Float) -> Unit)? = null
 ) {
@@ -400,18 +400,30 @@ fun AppleMusicIosClassicBackground(
         }
     }
 
-    val quantizedSatBri by remember(intensity) {
+    // Calm frosted-matte color filter (no harsh neon saturation, no dark-brown/black scrim)
+    val quantizedSatBri by remember(intensity, backgroundStyle) {
         derivedStateOf {
-            if (latestTransitioning) {
-                Pair(1.36f, 0.98f)
-            } else {
-                val effBeat = (smoothBeatState.floatValue * intensity).coerceIn(0f, 1f)
-                val effBass = (smoothBassState.floatValue * intensity).coerceIn(0f, 1f)
-                val rawSat = 1.25f + (effBass * 0.45f + effBeat * 0.55f).coerceIn(0f, 1f) * 0.35f
-                val rawBri = 0.92f + (effBeat * 0.78f + effBass * 0.22f).coerceIn(0f, 1f) * 0.18f
-                val qSat = ((rawSat * 8f).toInt() / 8f).coerceIn(1.25f, 1.60f)
-                val qBri = ((rawBri * 10f).toInt() / 10f).coerceIn(0.92f, 1.10f)
-                Pair(qSat, qBri)
+            when (backgroundStyle) {
+                StageBackgroundStyle.COVER_BLUR -> Pair(0.76f, 0.90f)
+                StageBackgroundStyle.APPLE_MUSIC -> {
+                    val effBeat = if (latestTransitioning) 0f else (smoothBeatState.floatValue * intensity).coerceIn(0f, 1f)
+                    val rawSat = 0.78f + effBeat * 0.08f
+                    val rawBri = 0.88f + effBeat * 0.05f
+                    Pair(((rawSat * 10f).toInt() / 10f).coerceIn(0.76f, 0.88f), ((rawBri * 10f).toInt() / 10f).coerceIn(0.86f, 0.95f))
+                }
+                StageBackgroundStyle.RHYTHM_PULSE -> {
+                    if (latestTransitioning) {
+                        Pair(0.84f, 0.90f)
+                    } else {
+                        val effBeat = (smoothBeatState.floatValue * intensity).coerceIn(0f, 1f)
+                        val effBass = (smoothBassState.floatValue * intensity).coerceIn(0f, 1f)
+                        val rawSat = 0.82f + (effBass * 0.45f + effBeat * 0.55f).coerceIn(0f, 1f) * 0.24f
+                        val rawBri = 0.88f + (effBeat * 0.78f + effBass * 0.22f).coerceIn(0f, 1f) * 0.14f
+                        val qSat = ((rawSat * 10f).toInt() / 10f).coerceIn(0.80f, 1.08f)
+                        val qBri = ((rawBri * 10f).toInt() / 10f).coerceIn(0.86f, 1.04f)
+                        Pair(qSat, qBri)
+                    }
+                }
             }
         }
     }
@@ -419,17 +431,24 @@ fun AppleMusicIosClassicBackground(
         buildReactiveColorFilter(
             saturation = quantizedSatBri.first,
             brightness = quantizedSatBri.second,
-            contrast = 1.12f
+            contrast = 0.96f
         )
     }
 
     val fadeIn = crossfade.value.coerceIn(0f, 1f)
     val fadeOut = 1f - fadeIn
     val coverBlurMod = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        val radius = when {
-            isCompactPip -> 36.dp
-            isLowEndDevice -> 48.dp
-            else -> 80.dp
+        val radius = when (backgroundStyle) {
+            StageBackgroundStyle.COVER_BLUR -> when {
+                isCompactPip -> 28.dp
+                isLowEndDevice -> 38.dp
+                else -> 58.dp
+            }
+            else -> when {
+                isCompactPip -> 38.dp
+                isLowEndDevice -> 50.dp
+                else -> 82.dp
+            }
         }
         Modifier.blur(radius)
     } else {
@@ -437,33 +456,44 @@ fun AppleMusicIosClassicBackground(
     }
     val blobBlurMod = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         val radius = when {
-            isCompactPip -> 32.dp
-            isLowEndDevice -> 44.dp
-            else -> 68.dp
+            isCompactPip -> 34.dp
+            isLowEndDevice -> 48.dp
+            else -> 76.dp
         }
         Modifier.blur(radius)
     } else {
         Modifier
     }
 
+    val coverLayerMaxAlpha = when (backgroundStyle) {
+        StageBackgroundStyle.COVER_BLUR -> 0.82f
+        StageBackgroundStyle.APPLE_MUSIC -> 0.30f
+        StageBackgroundStyle.RHYTHM_PULSE -> 0.36f
+    }
+    val hasCover = currentCoverImage != null || prevCoverImage != null
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(baseColor)
     ) {
-        // Layer 1: vivid blurred album cover clearly visible beneath flowing color blobs
+        // Layer 1: Gaussian-blurred album cover base (strongest in COVER_BLUR, subtle anchor in APPLE_MUSIC / RHYTHM_PULSE)
         prevCoverImage?.takeIf { fadeOut > 0.01f }?.let { oldBmp ->
             Image(
                 bitmap = oldBmp,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 colorFilter = reactiveFilter,
-                alpha = (fadeOut * 0.58f).coerceAtMost(0.58f),
+                alpha = (fadeOut * coverLayerMaxAlpha).coerceAtMost(coverLayerMaxAlpha),
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        val effBeat = (smoothBeatState.floatValue * intensity).coerceIn(0f, 1f)
-                        val s = 1.08f + effBeat * 0.08f
+                        val effBeat = if (backgroundStyle == StageBackgroundStyle.RHYTHM_PULSE) {
+                            (smoothBeatState.floatValue * intensity).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+                        val s = 1.10f + effBeat * 0.08f
                         scaleX = s
                         scaleY = s
                     }
@@ -476,12 +506,16 @@ fun AppleMusicIosClassicBackground(
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 colorFilter = reactiveFilter,
-                alpha = (fadeIn * 0.58f).coerceAtMost(0.58f),
+                alpha = (fadeIn * coverLayerMaxAlpha).coerceAtMost(coverLayerMaxAlpha),
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        val effBeat = (smoothBeatState.floatValue * intensity).coerceIn(0f, 1f)
-                        val s = 1.08f + effBeat * 0.08f
+                        val effBeat = if (backgroundStyle == StageBackgroundStyle.RHYTHM_PULSE) {
+                            (smoothBeatState.floatValue * intensity).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+                        val s = 1.10f + effBeat * 0.08f
                         scaleX = s
                         scaleY = s
                     }
@@ -489,140 +523,218 @@ fun AppleMusicIosClassicBackground(
             )
         }
 
-        // Layer 2: 4 LARGE flowing radial gradient color blobs on Lissajous / sin-cos paths
-        // Distinct periods: ~9s, ~13s, ~17s, ~23s; radius: 45%-75% of screen width; blur: 72dp!
-        Canvas(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
+        // Layer 2: Mode-specific color rendering
+        when (backgroundStyle) {
+            StageBackgroundStyle.COVER_BLUR -> {
+                // Soft frosted-matte gradient veil over the blurred album cover (no harsh blobs, no black scrim)
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val w = size.width
+                    val h = size.height
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                blobColor1.copy(alpha = if (hasCover) 0.34f else 0.48f),
+                                baseColor.copy(alpha = if (hasCover) 0.24f else 0.42f),
+                                shadowColor.copy(alpha = if (hasCover) 0.36f else 0.56f)
+                            )
+                        )
+                    )
+                    // Subtle frosted mist top-left highlight matching calm gray-blue-green frosted aesthetic
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                blobColor2.copy(alpha = if (hasCover) 0.22f else 0.14f),
+                                Color.Transparent
+                            ),
+                            center = Offset(w * 0.28f, h * 0.22f),
+                            radius = maxOf(w, h) * 0.68f
+                        ),
+                        center = Offset(w * 0.28f, h * 0.22f),
+                        radius = maxOf(w, h) * 0.68f,
+                        blendMode = BlendMode.Softlight
+                    )
+                }
+            }
+
+            StageBackgroundStyle.APPLE_MUSIC,
+            StageBackgroundStyle.RHYTHM_PULSE -> {
+                val isRhythmMode = backgroundStyle == StageBackgroundStyle.RHYTHM_PULSE
+                // 4 LARGE soft frosted-matte flowing radial color blobs on Lissajous paths
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val effBeat = (smoothBeatState.floatValue * intensity).coerceIn(0f, 1f)
+                            val effBass = (smoothBassState.floatValue * intensity).coerceIn(0f, 1f)
+                            val meshScale = if (isRhythmMode) {
+                                1f + effBeat * 0.14f + effBass * 0.06f
+                            } else {
+                                1f + effBeat * 0.025f
+                            }
+                            scaleX = meshScale
+                            scaleY = meshScale
+                        }
+                        .then(blobBlurMod)
+                ) {
+                    val w = size.width
+                    val h = size.height
+                    val t = flowTimeSecState.floatValue
                     val effBeat = (smoothBeatState.floatValue * intensity).coerceIn(0f, 1f)
                     val effBass = (smoothBassState.floatValue * intensity).coerceIn(0f, 1f)
-                    val meshScale = 1f + effBeat * 0.10f + effBass * 0.04f
-                    scaleX = meshScale
-                    scaleY = meshScale
+                    val beatScale = if (isRhythmMode) {
+                        1f + effBeat * 0.38f + effBass * 0.16f
+                    } else {
+                        1f + effBeat * 0.05f
+                    }
+                    val alphaBoost = if (isRhythmMode) {
+                        (effBeat * 0.34f + effBass * 0.16f).coerceAtMost(0.42f)
+                    } else {
+                        (effBeat * 0.06f).coerceAtMost(0.08f)
+                    }
+
+                    val twoPi = (2.0 * PI).toFloat()
+                    val omega1 = twoPi / 9f
+                    val omega2 = twoPi / 13f
+                    val omega3 = twoPi / 17f
+                    val omega4 = twoPi / 23f
+
+                    // Blob 1 (dominant frosted tone)
+                    val b1x = w * (0.30f + 0.28f * sin(t * omega1))
+                    val b1y = h * (0.28f + 0.24f * cos(t * omega1 * 1.15f + 0.6f))
+                    val b1r = w * (0.62f + 0.12f * sin(t * omega2 * 0.8f)).coerceIn(0.48f, 0.78f) * beatScale
+                    val b1a = (0.50f + 0.14f * cos(t * omega1) + alphaBoost).coerceIn(0.28f, 0.82f)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                blobColor1.copy(alpha = b1a),
+                                blobColor1.copy(alpha = b1a * 0.48f),
+                                Color.Transparent
+                            ),
+                            center = Offset(b1x, b1y),
+                            radius = b1r
+                        ),
+                        center = Offset(b1x, b1y),
+                        radius = b1r,
+                        blendMode = BlendMode.Screen
+                    )
+
+                    // Blob 2 (soft accent tone)
+                    val b2x = w * (0.72f + 0.26f * cos(t * omega2 + 1.2f))
+                    val b2y = h * (0.36f + 0.28f * sin(t * omega2 * 0.9f + 2.1f))
+                    val b2r = w * (0.58f + 0.14f * cos(t * omega3 + 0.5f)).coerceIn(0.46f, 0.76f) * beatScale
+                    val b2a = (0.46f + 0.14f * sin(t * omega2 + 0.9f) + alphaBoost).coerceIn(0.24f, 0.80f)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                blobColor2.copy(alpha = b2a),
+                                blobColor2.copy(alpha = b2a * 0.44f),
+                                Color.Transparent
+                            ),
+                            center = Offset(b2x, b2y),
+                            radius = b2r
+                        ),
+                        center = Offset(b2x, b2y),
+                        radius = b2r,
+                        blendMode = BlendMode.Softlight
+                    )
+
+                    // Blob 3 (complementary muted tone)
+                    val b3x = w * (0.62f - 0.30f * sin(t * omega3 + 2.7f))
+                    val b3y = h * (0.74f + 0.22f * cos(t * omega3 * 1.25f + 0.4f))
+                    val b3r = w * (0.64f + 0.11f * sin(t * omega4 + 1.7f)).coerceIn(0.48f, 0.78f) * beatScale
+                    val b3a = (0.46f + 0.14f * cos(t * omega3 + 1.5f) + alphaBoost * 0.9f).coerceIn(0.24f, 0.78f)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                blobColor3.copy(alpha = b3a),
+                                blobColor3.copy(alpha = b3a * 0.42f),
+                                Color.Transparent
+                            ),
+                            center = Offset(b3x, b3y),
+                            radius = b3r
+                        ),
+                        center = Offset(b3x, b3y),
+                        radius = b3r,
+                        blendMode = BlendMode.Screen
+                    )
+
+                    // Blob 4 (secondary frosted mist)
+                    val b4x = w * (0.24f + 0.28f * cos(t * omega4 + 3.4f))
+                    val b4y = h * (0.78f - 0.26f * sin(t * omega4 * 1.1f + 1.1f))
+                    val b4r = w * (0.58f + 0.15f * cos(t * omega1 * 0.7f + 2.0f)).coerceIn(0.46f, 0.76f) * beatScale
+                    val b4a = (0.44f + 0.14f * sin(t * omega4 + 0.3f) + alphaBoost * 0.85f).coerceIn(0.22f, 0.76f)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                blobColor4.copy(alpha = b4a),
+                                shadowColor.copy(alpha = b4a * 0.40f),
+                                Color.Transparent
+                            ),
+                            center = Offset(b4x, b4y),
+                            radius = b4r
+                        ),
+                        center = Offset(b4x, b4y),
+                        radius = b4r,
+                        blendMode = BlendMode.Softlight
+                    )
                 }
-                .then(blobBlurMod)
-        ) {
-            val w = size.width
-            val h = size.height
-            val t = flowTimeSecState.floatValue
-            val effBeat = (smoothBeatState.floatValue * intensity).coerceIn(0f, 1f)
-            val effBass = (smoothBassState.floatValue * intensity).coerceIn(0f, 1f)
-            val beatScale = 1f + effBeat * 0.28f + effBass * 0.12f
-            val alphaBoost = (effBeat * 0.34f + effBass * 0.16f).coerceAtMost(0.46f)
 
-            val twoPi = (2.0 * PI).toFloat()
-            val omega1 = twoPi / 9f   // 9s period
-            val omega2 = twoPi / 13f  // 13s period
-            val omega3 = twoPi / 17f  // 17s period
-            val omega4 = twoPi / 23f  // 23s period
+                // Layer 3: Frosted matte diffusion veil + beat-driven glow (stronger in RHYTHM_PULSE)
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val w = size.width
+                    val h = size.height
+                    val maxDim = maxOf(w, h)
+                    val effectiveBeat = (smoothBeatState.floatValue * intensity).coerceIn(0f, 1f)
 
-            // Blob 1 (dominant) — period 9s Lissajous orbit
-            val b1x = w * (0.30f + 0.28f * sin(t * omega1))
-            val b1y = h * (0.28f + 0.24f * cos(t * omega1 * 1.15f + 0.6f))
-            val b1r = w * (0.58f + 0.12f * sin(t * omega2 * 0.8f)).coerceIn(0.45f, 0.75f) * beatScale
-            val b1a = (0.58f + 0.18f * cos(t * omega1) + alphaBoost).coerceIn(0.32f, 0.92f)
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        blobColor1.copy(alpha = b1a),
-                        blobColor1.copy(alpha = b1a * 0.45f),
-                        Color.Transparent
-                    ),
-                    center = Offset(b1x, b1y),
-                    radius = b1r
-                ),
-                center = Offset(b1x, b1y),
-                radius = b1r,
-                blendMode = BlendMode.Screen
-            )
-
-            // Blob 2 (vibrant) — period 13s counter-orbit
-            val b2x = w * (0.72f + 0.26f * cos(t * omega2 + 1.2f))
-            val b2y = h * (0.36f + 0.28f * sin(t * omega2 * 0.9f + 2.1f))
-            val b2r = w * (0.54f + 0.14f * cos(t * omega3 + 0.5f)).coerceIn(0.45f, 0.75f) * beatScale
-            val b2a = (0.56f + 0.20f * sin(t * omega2 + 0.9f) + alphaBoost).coerceIn(0.30f, 0.92f)
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        blobColor2.copy(alpha = b2a),
-                        blobColor2.copy(alpha = b2a * 0.42f),
-                        Color.Transparent
-                    ),
-                    center = Offset(b2x, b2y),
-                    radius = b2r
-                ),
-                center = Offset(b2x, b2y),
-                radius = b2r,
-                blendMode = BlendMode.Overlay
-            )
-
-            // Blob 3 (complementary / muted) — period 17s deep sweep
-            val b3x = w * (0.62f - 0.30f * sin(t * omega3 + 2.7f))
-            val b3y = h * (0.74f + 0.22f * cos(t * omega3 * 1.25f + 0.4f))
-            val b3r = w * (0.62f + 0.11f * sin(t * omega4 + 1.7f)).coerceIn(0.45f, 0.75f) * beatScale
-            val b3a = (0.52f + 0.18f * cos(t * omega3 + 1.5f) + alphaBoost * 0.9f).coerceIn(0.28f, 0.88f)
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        blobColor3.copy(alpha = b3a),
-                        blobColor3.copy(alpha = b3a * 0.40f),
-                        Color.Transparent
-                    ),
-                    center = Offset(b3x, b3y),
-                    radius = b3r
-                ),
-                center = Offset(b3x, b3y),
-                radius = b3r,
-                blendMode = BlendMode.Screen
-            )
-
-            // Blob 4 (secondary accent) — period 23s broad drift
-            val b4x = w * (0.24f + 0.28f * cos(t * omega4 + 3.4f))
-            val b4y = h * (0.78f - 0.26f * sin(t * omega4 * 1.1f + 1.1f))
-            val b4r = w * (0.56f + 0.15f * cos(t * omega1 * 0.7f + 2.0f)).coerceIn(0.45f, 0.75f) * beatScale
-            val b4a = (0.50f + 0.16f * sin(t * omega4 + 0.3f) + alphaBoost * 0.85f).coerceIn(0.26f, 0.86f)
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        blobColor4.copy(alpha = b4a),
-                        shadowColor.copy(alpha = b4a * 0.38f),
-                        Color.Transparent
-                    ),
-                    center = Offset(b4x, b4y),
-                    radius = b4r
-                ),
-                center = Offset(b4x, b4y),
-                radius = b4r,
-                blendMode = BlendMode.Softlight
-            )
-        }
-
-        // Layer 3: Sharp beat-reactive radial glow (opacity 0.18->0.45) + Dark scrim (35%-55%) & breathing vignette (0.52->0.24)
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            val maxDim = maxOf(w, h)
-            val effectiveBeat = (smoothBeatState.floatValue * intensity).coerceIn(0f, 1f)
-
-            val glowAlpha = (0.18f + effectiveBeat * 0.38f).coerceIn(0.18f, 0.56f)
-            val glowCenter = Offset(w * 0.36f, h * 0.28f)
-            val glowRadius = maxDim * (0.52f + effectiveBeat * 0.30f)
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        blobColor2.copy(alpha = glowAlpha),
-                        blobColor1.copy(alpha = glowAlpha * 0.50f),
-                        Color.Transparent
-                    ),
-                    center = glowCenter,
-                    radius = glowRadius
-                ),
-                center = glowCenter,
-                radius = glowRadius,
-                blendMode = BlendMode.Screen
-            )
-            // Zero black/dark-brown scrim — let dominant & vibrant cover colors shine naturally
+                    if (isRhythmMode) {
+                        val glowAlpha = (0.14f + effectiveBeat * 0.38f).coerceIn(0.14f, 0.52f)
+                        val glowCenter = Offset(w * 0.38f, h * 0.30f)
+                        val glowRadius = maxDim * (0.46f + effectiveBeat * 0.34f)
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    blobColor2.copy(alpha = glowAlpha),
+                                    blobColor1.copy(alpha = glowAlpha * 0.48f),
+                                    Color.Transparent
+                                ),
+                                center = glowCenter,
+                                radius = glowRadius
+                            ),
+                            center = glowCenter,
+                            radius = glowRadius,
+                            blendMode = BlendMode.Screen
+                        )
+                        // Secondary counter-pulse at lower-right for noticeable rhythm breathing
+                        val lowerAlpha = (0.08f + effectiveBeat * 0.28f).coerceIn(0.08f, 0.36f)
+                        val lowerCenter = Offset(w * 0.74f, h * 0.76f)
+                        val lowerRadius = maxDim * (0.38f + effectiveBeat * 0.26f)
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    blobColor3.copy(alpha = lowerAlpha),
+                                    Color.Transparent
+                                ),
+                                center = lowerCenter,
+                                radius = lowerRadius
+                            ),
+                            center = lowerCenter,
+                            radius = lowerRadius,
+                            blendMode = BlendMode.Screen
+                        )
+                    } else {
+                        // Gentle frosted mist sheen for Apple Music style (keeps white lyrics ultra-legible, zero dark scrim)
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    blobColor1.copy(alpha = 0.14f),
+                                    Color.Transparent,
+                                    shadowColor.copy(alpha = 0.18f)
+                                )
+                            )
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -641,12 +753,12 @@ fun extractCoverAccentColors(bitmap: Bitmap?): List<Color> {
  */
 private fun extractAlbumFiveColorPalette(bitmap: Bitmap?): FlowingAlbumPalette {
     val defaultPalette = FlowingAlbumPalette(
-        baseDeep = Color(0xFF190A26),
-        color1 = Color(0xFFE12D63),
-        color2 = Color(0xFF6B4EFF),
-        color3 = Color(0xFFFF7A59),
-        color4 = Color(0xFF19A7CE),
-        shadowAnchor = Color(0xFF2B1245)
+        baseDeep = Color(0xFF181A20),
+        color1 = Color(0xFF23262E),
+        color2 = Color(0xFF2E323C),
+        color3 = Color(0xFF20232B),
+        color4 = Color(0xFF353A46),
+        shadowAnchor = Color(0xFF1B1E24)
     )
     if (bitmap == null || bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
         return defaultPalette
@@ -730,13 +842,15 @@ private fun extractAlbumFiveColorPalette(bitmap: Bitmap?): FlowingAlbumPalette {
             minOf(abs(bin - domBin), 12 - abs(bin - domBin)) >= 4
         }?.let(::avgOfBin) ?: shiftHue(rawDom, -55f)
 
+        // Soft frosted-matte palette: desaturated & gently diffused (like shallow gray-blue-green mist),
+        // keeping album hue identity without harsh neon garishness or dark-brown/black mud.
         FlowingAlbumPalette(
-            baseDeep = tuneColorRich(rawDom, satBoost = 1.48f, minSat = 0.48f, maxSat = 0.88f, minVal = 0.20f, maxVal = 0.36f),
-            color1 = tuneColorRich(rawDom, satBoost = 1.65f, minSat = 0.56f, maxSat = 0.96f, minVal = 0.48f, maxVal = 0.84f),
-            color2 = tuneColorRich(bestVibrantColor, satBoost = 1.72f, minSat = 0.64f, maxSat = 0.98f, minVal = 0.56f, maxVal = 0.92f),
-            color3 = tuneColorRich(rawThird, satBoost = 1.52f, minSat = 0.48f, maxSat = 0.90f, minVal = 0.44f, maxVal = 0.80f),
-            color4 = tuneColorRich(rawFourth, satBoost = 1.48f, minSat = 0.46f, maxSat = 0.88f, minVal = 0.42f, maxVal = 0.78f),
-            shadowAnchor = tuneColorRich(rawThird, satBoost = 1.40f, minSat = 0.44f, maxSat = 0.84f, minVal = 0.24f, maxVal = 0.42f)
+            baseDeep = tuneColorFrosted(rawDom, satScale = 0.52f, minSat = 0.14f, maxSat = 0.38f, minVal = 0.30f, maxVal = 0.48f),
+            color1 = tuneColorFrosted(rawDom, satScale = 0.58f, minSat = 0.16f, maxSat = 0.44f, minVal = 0.44f, maxVal = 0.64f),
+            color2 = tuneColorFrosted(bestVibrantColor, satScale = 0.62f, minSat = 0.18f, maxSat = 0.48f, minVal = 0.48f, maxVal = 0.68f),
+            color3 = tuneColorFrosted(rawThird, satScale = 0.54f, minSat = 0.14f, maxSat = 0.42f, minVal = 0.40f, maxVal = 0.60f),
+            color4 = tuneColorFrosted(rawFourth, satScale = 0.50f, minSat = 0.14f, maxSat = 0.40f, minVal = 0.38f, maxVal = 0.58f),
+            shadowAnchor = tuneColorFrosted(rawThird, satScale = 0.46f, minSat = 0.12f, maxSat = 0.34f, minVal = 0.26f, maxVal = 0.42f)
         )
     }.getOrDefault(defaultPalette)
 }
@@ -748,9 +862,9 @@ private fun shiftHue(argb: Int, deltaDeg: Float): Int {
     return AndroidColor.HSVToColor(hsv)
 }
 
-private fun tuneColorRich(
+private fun tuneColorFrosted(
     argb: Int,
-    satBoost: Float,
+    satScale: Float,
     minSat: Float,
     maxSat: Float,
     minVal: Float,
@@ -758,7 +872,15 @@ private fun tuneColorRich(
 ): Color {
     val hsv = FloatArray(3)
     AndroidColor.colorToHSV(argb, hsv)
-    hsv[1] = (hsv[1] * satBoost).coerceIn(minSat, maxSat)
+    hsv[1] = (hsv[1] * satScale).coerceIn(minSat, maxSat)
     hsv[2] = hsv[2].coerceIn(minVal, maxVal)
-    return Color(AndroidColor.HSVToColor(hsv))
+    val base = AndroidColor.HSVToColor(hsv)
+    // Gentle frosted mist blend (14% neutral soft fog) to avoid garish edges
+    val fogR = 166
+    val fogG = 178
+    val fogB = 186
+    val r = (AndroidColor.red(base) * 0.86f + fogR * 0.14f).toInt().coerceIn(0, 255)
+    val g = (AndroidColor.green(base) * 0.86f + fogG * 0.14f).toInt().coerceIn(0, 255)
+    val b = (AndroidColor.blue(base) * 0.86f + fogB * 0.14f).toInt().coerceIn(0, 255)
+    return Color(AndroidColor.rgb(r, g, b))
 }

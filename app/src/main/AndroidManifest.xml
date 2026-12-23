@@ -81,7 +81,7 @@
                 android:resource="@xml/lyrics_widget_vinyl_info" />
         </receiver>
 
-        <!-- Widget 3: Playback Control Widget -->
+        <!-- Widget 3: Playback Status Widget -->
         <receiver
             android:name="com.example.widget.PlaybackControlWidgetProvider"
             android:exported="false"
@@ -92,6 +92,19 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/lyrics_widget_control_info" />
+        </receiver>
+
+        <!-- Widget 4: Large 4x4 Stage Lyrics Widget -->
+        <receiver
+            android:name="com.example.widget.StageLyricsWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_label_stage">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/lyrics_widget_stage_info" />
         </receiver>
 
         <!-- Unified Playback Control Receiver for Widget, Live Notification, and PiP -->

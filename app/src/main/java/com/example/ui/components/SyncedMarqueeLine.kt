@@ -40,11 +40,11 @@ import kotlinx.coroutines.delay
 import kotlin.math.abs
 
 /**
- * Pure 3-state edge-fade rule for horizontally scrolling single-line text:
+ * Pure edge-fade rule for horizontally scrolling single-line text:
  * - Not overflowing (`!isOverflowing` or `maxScrollPx <= 1f`) -> `(false, false)` (no fade)
  * - Resting at the start (`offsetPx <= 1f`) -> `(false, true)` (head crisp, right edge fades)
  * - Scrolling through the middle (`offsetPx > 1f && offsetPx < maxScrollPx - 1f`) -> `(true, true)` (both edges fade)
- * - Reached the end (`offsetPx >= maxScrollPx - 1f`) -> `(false, false)` (tail fully revealed, no fade on either edge)
+ * - Reached the end (`offsetPx >= maxScrollPx - 1f`) -> `(true, false)` (head fades cleanly, tail fully revealed & unclipped with no fade)
  */
 fun computeMarqueeEdgeFade(
     isOverflowing: Boolean,
@@ -54,7 +54,7 @@ fun computeMarqueeEdgeFade(
     if (!isOverflowing || maxScrollPx <= 1f) return false to false
     return when {
         offsetPx <= 1f -> false to true
-        offsetPx >= maxScrollPx - 1f -> false to false
+        offsetPx >= maxScrollPx - 1f -> true to false
         else -> true to true
     }
 }
@@ -160,6 +160,8 @@ fun SyncedMarqueeLyricLine(
         displayPosMs.longValue = effectivePositionMs
     }
 
+    val density = LocalDensity.current
+    val tailClearancePx = with(density) { 2.dp.toPx() }
     var containerWidthPx by remember { mutableFloatStateOf(0f) }
     var textLayout by remember(fullText, style) { mutableStateOf<TextLayoutResult?>(null) }
 
@@ -206,8 +208,9 @@ fun SyncedMarqueeLyricLine(
     fun computeScrollOffsetPx(renderPosMs: Long, layout: TextLayoutResult?): Float {
         if (layout == null || containerWidthPx <= 0f) return 0f
         val measuredWidth = layout.size.width.toFloat()
-        val overflowPx = (measuredWidth - containerWidthPx).coerceAtLeast(0f)
-        if (overflowPx <= 1f) return 0f
+        val rawOverflowPx = (measuredWidth - containerWidthPx).coerceAtLeast(0f)
+        if (rawOverflowPx <= 1f) return 0f
+        val overflowPx = rawOverflowPx + tailClearancePx
 
         val durationMs = (line.endMs - line.startMs).coerceAtLeast(600L)
         val holdStartMs = (durationMs * 0.10f).toLong().coerceIn(180L, 600L)
@@ -268,7 +271,8 @@ fun SyncedMarqueeLyricLine(
                         .drawWithContent {
                             drawContent()
                             val measuredWidth = textLayout?.size?.width?.toFloat() ?: 0f
-                            val maxScrollPx = (measuredWidth - containerWidthPx).coerceAtLeast(0f)
+                            val rawOverflow = (measuredWidth - containerWidthPx).coerceAtLeast(0f)
+                            val maxScrollPx = if (rawOverflow > 1f) rawOverflow + tailClearancePx else 0f
                             val offsetPx = computeScrollOffsetPx(displayPosMs.longValue, textLayout)
                             val (fadeLeft, fadeRight) = computeMarqueeEdgeFade(
                                 isOverflowing = isOverflowing,
@@ -376,11 +380,13 @@ fun SyncedMarqueeLyricLine(
 }
 
 /**
- * Reusable single-line marquee text with exact 3-state edge fade:
+ * Reusable single-line marquee text with exact edge-fade behavior:
  * - Fits container: stationary, no fade.
  * - Resting at start: right edge fades only (head crisp).
  * - Scrolling through middle: both left and right edges fade.
- * - Reached end: holds with NO fade on either side so the tail is completely clear, then resets cleanly.
+ * - Reached end: left edge fades cleanly, tail completely clear & unclipped with NO right fade, holds [endHoldMs].
+ * - When [seamlessLoop] is true, after holding at the end it seamlessly scrolls a second copy in from the right
+ *   and loops infinitely with zero abrupt jump back.
  */
 @Composable
 fun EdgeFadingMarqueeText(
@@ -392,25 +398,34 @@ fun EdgeFadingMarqueeText(
     fadeEdgeDp: Dp = 14.dp,
     speedDpPerSec: Float = 36f,
     startHoldMs: Long = 1_400L,
-    endHoldMs: Long = 1_600L
+    endHoldMs: Long = 1_600L,
+    seamlessLoop: Boolean = false,
+    loopGapDp: Dp = 48.dp
 ) {
     val density = LocalDensity.current
+    val tailClearancePx = with(density) { 2.dp.toPx() }
+    val gapPx = with(density) { loopGapDp.toPx() }
     var containerWidthPx by remember { mutableFloatStateOf(0f) }
     var textLayout by remember(text, style) { mutableStateOf<TextLayoutResult?>(null) }
 
     val textWidthPx = textLayout?.size?.width?.toFloat() ?: 0f
-    val maxScrollPx = (textWidthPx - containerWidthPx).coerceAtLeast(0f)
-    val isOverflowing = containerWidthPx > 0f && maxScrollPx > 1f
+    val rawOverflowPx = (textWidthPx - containerWidthPx).coerceAtLeast(0f)
+    val isOverflowing = containerWidthPx > 0f && rawOverflowPx > 1f
+    val maxScrollPx = if (isOverflowing) rawOverflowPx + tailClearancePx else 0f
+    val cycleSpanPx = if (isOverflowing && seamlessLoop) textWidthPx + gapPx else maxScrollPx
 
     val scrollOffsetPx = remember(text) { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(text, isOverflowing, maxScrollPx, speedDpPerSec) {
+    LaunchedEffect(text, isOverflowing, maxScrollPx, cycleSpanPx, speedDpPerSec, startHoldMs, endHoldMs, seamlessLoop) {
         scrollOffsetPx.floatValue = 0f
         if (!isOverflowing || maxScrollPx <= 1f) return@LaunchedEffect
         val speedPxPerSec = with(density) { speedDpPerSec.dp.toPx() }.coerceAtLeast(18f)
         while (true) {
+            // Phase 1: hold at start (offset = 0, head crisp, right fades)
             scrollOffsetPx.floatValue = 0f
             delay(startHoldMs)
+
+            // Phase 2: scroll smoothly until tail is fully revealed at right edge
             var lastNanos = withFrameNanos { it }
             while (scrollOffsetPx.floatValue < maxScrollPx) {
                 val nowNanos = withFrameNanos { it }
@@ -420,7 +435,22 @@ fun EdgeFadingMarqueeText(
                     .coerceAtMost(maxScrollPx)
             }
             scrollOffsetPx.floatValue = maxScrollPx
+
+            // Phase 3: hold cleanly at the tail (fadeLeft=true, fadeRight=false, tail 100% crisp)
             delay(endHoldMs)
+
+            if (seamlessLoop) {
+                // Phase 4: continue scrolling seamlessly so copy #2 enters from the right and lands at x = 0
+                lastNanos = withFrameNanos { it }
+                while (scrollOffsetPx.floatValue < cycleSpanPx) {
+                    val nowNanos = withFrameNanos { it }
+                    val dtSec = ((nowNanos - lastNanos).coerceAtLeast(0L)) / 1_000_000_000f
+                    lastNanos = nowNanos
+                    scrollOffsetPx.floatValue = (scrollOffsetPx.floatValue + speedPxPerSec * dtSec)
+                        .coerceAtMost(cycleSpanPx)
+                }
+                scrollOffsetPx.floatValue = 0f
+            }
         }
     }
 
@@ -443,11 +473,16 @@ fun EdgeFadingMarqueeText(
                         .drawWithContent {
                             drawContent()
                             val currentOffset = scrollOffsetPx.floatValue
-                            val (fadeLeft, fadeRight) = computeMarqueeEdgeFade(
-                                isOverflowing = isOverflowing,
-                                offsetPx = currentOffset,
-                                maxScrollPx = maxScrollPx
-                            )
+                            val (fadeLeft, fadeRight) = if (seamlessLoop && currentOffset > maxScrollPx + 1f) {
+                                // During seamless wrap-in, both outgoing tail and incoming head smoothly cross edges
+                                true to true
+                            } else {
+                                computeMarqueeEdgeFade(
+                                    isOverflowing = isOverflowing,
+                                    offsetPx = currentOffset.coerceAtMost(maxScrollPx),
+                                    maxScrollPx = maxScrollPx
+                                )
+                            }
                             val edgePx = fadeEdgeDp.toPx().coerceAtMost(size.width * 0.16f)
                             if (edgePx > 1f) {
                                 if (fadeLeft) {
@@ -495,6 +530,21 @@ fun EdgeFadingMarqueeText(
                     translationX = if (isOverflowing) -scrollOffsetPx.floatValue else 0f
                 }
         )
+        if (isOverflowing && seamlessLoop && textWidthPx > 1f) {
+            Text(
+                text = text,
+                style = style,
+                color = color,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Visible,
+                modifier = Modifier
+                    .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                    .graphicsLayer {
+                        translationX = cycleSpanPx - scrollOffsetPx.floatValue
+                    }
+            )
+        }
     }
 }
 

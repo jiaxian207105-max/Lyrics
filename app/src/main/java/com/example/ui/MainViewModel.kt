@@ -77,6 +77,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val hasLiveMicSignal: StateFlow<Boolean> = beatDetector.hasLiveSignal
     val isAudioPulseListening: StateFlow<Boolean> = beatDetector.isListening
     val captureStatusText: StateFlow<String> = beatDetector.captureStatusText
+    val outputDeviceLabel: StateFlow<String> = beatDetector.outputDeviceLabel
+    val activeRhythmSourceLabel: StateFlow<String> = beatDetector.activeSourceLabel
     val fetchLogs: StateFlow<List<SourceFetchLog>> = engine.fetchLogs
     val matchedSourceCandidates: StateFlow<List<MatchedSourceCandidate>> = engine.matchedSourceCandidates
     val isProbingAllSources: StateFlow<Boolean> = engine.isProbingAllSources
@@ -141,10 +143,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun syncAudioPulseLifecycle(isVisibleOrPip: Boolean) {
-        val enabled = playbackState.value.preferences.audioPulseEnabled
-        if (isVisibleOrPip && enabled && beatDetector.hasRecordPermission()) {
-            beatDetector.start()
-        } else if (!isVisibleOrPip || !enabled) {
+        val prefs = playbackState.value.preferences
+        if (isVisibleOrPip && prefs.audioPulseEnabled) {
+            beatDetector.startForMode(prefs.rhythmSourceMode)
+        } else {
             beatDetector.stop()
         }
     }
@@ -152,12 +154,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setAudioPulseActive(enabled: Boolean) {
         engine.setAudioPulseEnabled(enabled)
         if (enabled) {
-            if (beatDetector.hasRecordPermission()) {
-                beatDetector.start()
-                showMessage("已開啟背景律動（優先 Visualizer 輸出混音，無訊號自動退回節拍推估）")
-            } else {
-                showMessage("已開啟節拍推估律動（可至設定授權 Visualizer 輸出混音，不需分享畫面）")
-            }
+            val mode = playbackState.value.preferences.rhythmSourceMode
+            beatDetector.startForMode(mode)
+            showMessage("已開啟背景律動（模式：${mode.label}）")
         } else {
             beatDetector.stop()
             showMessage("已關閉背景律動")
@@ -167,13 +166,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun enableVisualizerRhythm() {
         engine.setAudioPulseEnabled(true)
-        beatDetector.start()
+        engine.setRhythmSourceMode(com.example.data.model.RhythmSourceMode.VISUALIZER)
+        beatDetector.startForMode(com.example.data.model.RhythmSourceMode.VISUALIZER)
         refreshSystemSurfaceStatus()
     }
 
     fun stopVisualizerRhythm() {
-        beatDetector.stop()
-        showMessage("已停止 Visualizer 輸出混音，改回節拍推估")
+        engine.setRhythmSourceMode(com.example.data.model.RhythmSourceMode.LYRIC_TIMING)
+        beatDetector.startForMode(com.example.data.model.RhythmSourceMode.LYRIC_TIMING)
+        showMessage("已停止 Visualizer 輸出混音，改回逐字時間推估")
         refreshSystemSurfaceStatus()
     }
 
@@ -433,6 +434,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setStageShowActiveCard(show: Boolean) = engine.setStageShowActiveCard(show)
     fun setStageBgDimOpacity(dim: Float) = engine.setStageBgDimOpacity(dim)
     fun setStageBackgroundStyle(style: com.example.data.model.StageBackgroundStyle) = engine.setStageBackgroundStyle(style)
+    fun setPipBackgroundStyle(style: com.example.data.model.StageBackgroundStyle) = engine.setPipBackgroundStyle(style)
     fun setLiquidGlassStrength(strength: Float) = engine.setLiquidGlassStrength(strength)
     fun setHdrGlowIntensity(intensity: Float) = engine.setHdrGlowIntensity(intensity)
     fun setBluetoothLyricsEnabled(enabled: Boolean) = engine.setBluetoothLyricsEnabled(enabled)
@@ -515,6 +517,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setPipShowBackground(show: Boolean) = engine.setPipShowBackground(show)
     fun setPipBgDimOpacity(dim: Float) = engine.setPipBgDimOpacity(dim)
     fun setPipWordByWord(enabled: Boolean) = engine.setPipWordByWord(enabled)
+    fun setPipShowTitle(show: Boolean) = engine.setPipShowTitle(show)
+    fun setPipShowCover(show: Boolean) = engine.setPipShowCover(show)
+    fun setPipCoverSizeDp(sizeDp: Float) = engine.setPipCoverSizeDp(sizeDp)
+    fun setRhythmSourceMode(mode: com.example.data.model.RhythmSourceMode) {
+        engine.setRhythmSourceMode(mode)
+        if (playbackState.value.preferences.audioPulseEnabled) {
+            beatDetector.startForMode(mode)
+        }
+    }
     fun adjustGlobalLyricDelayMs(deltaMs: Long) = engine.adjustGlobalLyricDelayMs(deltaMs)
     fun setFuzzyMatchEnabled(enabled: Boolean) = engine.setFuzzyMatchEnabled(enabled)
     fun setLiveActivityAutoStart(enabled: Boolean) = engine.setLiveActivityAutoStart(enabled)

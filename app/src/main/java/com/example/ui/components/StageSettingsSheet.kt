@@ -76,7 +76,9 @@ import com.example.data.model.IslandWidthMode
 import com.example.data.model.LyricFontPreset
 import com.example.data.model.LyricSourceConfig
 import com.example.data.model.PlaybackSourceMode
+import com.example.data.model.RhythmSourceMode
 import com.example.data.model.SourceFetchLog
+import com.example.data.model.StageBackgroundStyle
 import com.example.data.model.StageLineSpacing
 import com.example.data.model.StageTextAlignMode
 import com.example.data.model.TranslationDisplayMode
@@ -112,6 +114,7 @@ fun StageSettingsSheet(
     onStageTextAlignChange: (StageTextAlignMode) -> Unit,
     onStageLineSpacingChange: (StageLineSpacing) -> Unit,
     onStageBgDimOpacityChange: (Float) -> Unit,
+    onStageBackgroundStyleChange: (StageBackgroundStyle) -> Unit = {},
     onStageShowPronunciationChange: (Boolean) -> Unit = {},
     onShowTranslationChange: (Boolean) -> Unit,
     onTranslationDisplayModeChange: (TranslationDisplayMode) -> Unit,
@@ -147,6 +150,10 @@ fun StageSettingsSheet(
     onDisconnectSpotify: () -> Unit = {},
     onCopyTextMessage: (String) -> Unit = {},
     liveBeatValue: Float = 0f,
+    hasCoverArt: Boolean = false,
+    outputDeviceLabel: String = "",
+    activeRhythmSourceLabel: String = "",
+    onRhythmSourceModeChange: (RhythmSourceMode) -> Unit = {},
     currentTrackId: Long? = null,
     libraryTracks: List<com.example.data.local.CachedLyricEntity> = emptyList(),
     onSelectCachedTrack: (com.example.data.local.CachedLyricEntity) -> Unit = {},
@@ -776,6 +783,28 @@ fun StageSettingsSheet(
                     testTag = "settings_bg_dim_slider"
                 )
 
+                Text("舞台背景模式（與子母畫面獨立設定）", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.72f))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    StageBackgroundStyle.entries.forEach { bgStyle ->
+                        FilterChip(
+                            selected = prefs.stageBackgroundStyle == bgStyle,
+                            onClick = { onStageBackgroundStyleChange(bgStyle) },
+                            label = { Text(bgStyle.label) },
+                            modifier = Modifier.testTag("settings_stage_bg_${bgStyle.name.lowercase()}")
+                        )
+                    }
+                }
+                Text(
+                    text = prefs.stageBackgroundStyle.subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.56f)
+                )
+
                 Text("對齊方式", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.72f))
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -939,10 +968,60 @@ fun StageSettingsSheet(
                     testTag = "settings_flow_strength_slider"
                 )
 
+                // Cover art extraction status pill (shows neutral misty gray notice when no cover is provided)
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (hasCoverArt) Color(0xFF10B981).copy(alpha = 0.14f) else Color.White.copy(alpha = 0.08f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (hasCoverArt) Color(0xFF34D399).copy(alpha = 0.35f) else Color.White.copy(alpha = 0.14f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (hasCoverArt) {
+                            "封面取色：已套用通知／Spotify 封面色盤"
+                        } else {
+                            "封面取色：目前無通知封面，使用深霧灰微漸層中性背景"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (hasCoverArt) Color(0xFF6EE7B7) else Color.White.copy(alpha = 0.80f),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+
+                // Multi-option rhythm source mode selector
+                Text(
+                    text = "律動來源模式",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Color.White
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    RhythmSourceMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = prefs.rhythmSourceMode == mode,
+                            onClick = { onRhythmSourceModeChange(mode) },
+                            label = { Text(mode.label, maxLines = 1) },
+                            modifier = Modifier.testTag("settings_rhythm_mode_${mode.name.lowercase()}")
+                        )
+                    }
+                }
+                Text(
+                    text = prefs.rhythmSourceMode.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.65f)
+                )
+
                 val resolvedSourceLabel = when {
                     !prefs.audioPulseEnabled -> "關閉"
                     isVisualizerActive && hasLiveMediaAudioSignal -> "Visualizer 輸出混音"
-                    else -> "節拍推估"
+                    activeRhythmSourceLabel.isNotBlank() -> activeRhythmSourceLabel
+                    else -> prefs.rhythmSourceMode.label
                 }
                 val beatReadout = "%.2f".format(liveBeatValue.coerceIn(0f, 1f))
                 Surface(
@@ -960,7 +1039,7 @@ fun StageSettingsSheet(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "律動來源：$resolvedSourceLabel",
+                                text = "目前來源：$resolvedSourceLabel",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = if (resolvedSourceLabel.startsWith("Visualizer")) Color(0xFF34D399) else Color.White
                             )
@@ -968,6 +1047,13 @@ fun StageSettingsSheet(
                                 text = "beatValue：$beatReadout",
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                 color = Color(0xFFFFF1E0)
+                            )
+                        }
+                        if (outputDeviceLabel.isNotBlank()) {
+                            Text(
+                                text = "偵測輸出裝置：$outputDeviceLabel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF93C5FD)
                             )
                         }
                         Text(
@@ -979,7 +1065,7 @@ fun StageSettingsSheet(
                 }
 
                 Text(
-                    text = "優先使用 Android Visualizer (session 0) 讀取正在播放的系統輸出混音做本機低頻分析：不會跳出分享畫面同意框、不使用環境麥克風、不錄音、不儲存、不上傳。若權限不足、播放器阻擋或回傳靜音，會自動退回 BPM / 逐字時間點節拍推估。",
+                    text = "可自由切換自動、Visualizer 輸出混音（session 0，不需分享畫面、不用麥克風）、逐字時間節拍推估、音訊輸出裝置輔助或 BPM 網格。不收錄環境音、不上傳任何音訊資料。",
                     style = MaterialTheme.typography.bodySmall,
                     color = Color.White.copy(alpha = 0.68f)
                 )

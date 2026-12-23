@@ -110,7 +110,15 @@ object LiveLyricsNotificationManager {
         }
     }
 
-    private val CREDIT_METADATA_REGEX = Regex("""^(?:詞|曲|作詞|作曲|編曲|製作人?|演唱|歌手|原唱|混音|錄音|監製|出品|發行|Lyricist|Composer|Arranger)\s*[:：]""", RegexOption.IGNORE_CASE)
+    private val CREDIT_METADATA_REGEX = Regex(
+        """^(?:(?:詞|曲|作詞|作曲|詞曲|編曲|製作人?|演唱|主唱|歌手|原唱|和聲|混音|錄音|母帶|監製|出品|發行|Lyricist|Composer|Arranger|Producer)(?:\s*[/／&＆、·]\s*(?:詞|曲|作詞|作曲|編曲|製作人?|演唱|混音|錄音|監製))*)\s*[:：]""",
+        RegexOption.IGNORE_CASE
+    )
+
+    internal fun resolveEffectiveDurationMs(state: LyricsPlaybackState): Long {
+        if (state.durationMs > 1L) return state.durationMs
+        return state.document?.lines?.lastOrNull()?.endMs?.takeIf { it > 1L } ?: 0L
+    }
 
     /**
      * Formats the notification track header as "歌名 - 歌手" (never injecting artist into lyric slots).
@@ -279,7 +287,7 @@ object LiveLyricsNotificationManager {
             views.setViewVisibility(R.id.notif_next_lyric, android.view.View.GONE)
         }
 
-        val effectiveDurationMs = state.durationMs
+        val effectiveDurationMs = resolveEffectiveDurationMs(state)
         if (state.preferences.showProgressInNotification && effectiveDurationMs > 1L) {
             views.setViewVisibility(R.id.notif_progress, android.view.View.VISIBLE)
             val progressVal = ((state.positionMs.coerceAtLeast(0L).toFloat() / effectiveDurationMs.toFloat()) * 1000f)
@@ -566,11 +574,12 @@ object LiveLyricsNotificationManager {
         coverSquare: Bitmap?
     ) {
         runCatching {
+            val effectiveDurationMs = resolveEffectiveDurationMs(state).coerceAtLeast(1L)
             val metadataBuilder = MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, currentLyric)
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, bodyText)
                 .putString(MediaMetadata.METADATA_KEY_ALBUM, state.displayTitle)
-                .putLong(MediaMetadata.METADATA_KEY_DURATION, state.durationMs.coerceAtLeast(1L))
+                .putLong(MediaMetadata.METADATA_KEY_DURATION, effectiveDurationMs)
             if (coverSquare != null && !coverSquare.isRecycled) {
                 metadataBuilder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, coverSquare)
             }
@@ -668,7 +677,7 @@ object LiveLyricsNotificationManager {
         )
         builder.setLargeIcon(largeCover)
 
-        val effectiveDurationMs = state.durationMs
+        val effectiveDurationMs = resolveEffectiveDurationMs(state)
         if (state.preferences.showProgressInNotification && effectiveDurationMs > 1L) {
             val progressVal = ((state.positionMs.coerceAtLeast(0L).toFloat() / effectiveDurationMs.toFloat()) * 1000f)
                 .toInt()

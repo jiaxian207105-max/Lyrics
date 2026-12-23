@@ -3,9 +3,13 @@ package com.example.engine
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.audiofx.Visualizer
+import android.os.Build
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import com.example.data.model.RhythmSourceMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -56,6 +60,15 @@ class AudioBeatPulseDetector(private val context: Context) {
     private val _captureStatusText = MutableStateFlow("節拍推估（尚未啟用 Visualizer 輸出混音）")
     val captureStatusText: StateFlow<String> = _captureStatusText.asStateFlow()
 
+    private val _outputDeviceLabel = MutableStateFlow("系統預設輸出")
+    val outputDeviceLabel: StateFlow<String> = _outputDeviceLabel.asStateFlow()
+
+    private val _activeSourceLabel = MutableStateFlow("自動")
+    val activeSourceLabel: StateFlow<String> = _activeSourceLabel.asStateFlow()
+
+    private var currentMode: RhythmSourceMode = RhythmSourceMode.AUTO
+    private var outputDeviceGain: Float = 1.0f
+
     private var visualizer: Visualizer? = null
 
     private val rollingBass = FloatArray(ROLLING_WINDOW_FRAMES)
@@ -76,6 +89,86 @@ class AudioBeatPulseDetector(private val context: Context) {
     @Volatile
     private var latestWaveRms = 0f
 
+    fun detectOutputDeviceLabel(): Pair<String, Float> {
+        return runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                ?: return@runCatching "系統預設輸出" to 1.0f
+            val devices = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            val btDevice = devices.firstOrNull { d ->
+                d.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        (d.type == AudioDeviceInfo.TYPE_BLE_HEADSET || d.type == AudioDeviceInfo.TYPE_BLE_SPEAKER))
+            }
+            if (btDevice != null) {
+                val name = btDevice.productName?.toString()?.takeIf { it.isNotBlank() } ?: "藍牙音訊"
+                return@runCatching "藍牙 · $name" to 1.12f
+            }
+            val wired = devices.firstOrNull { d ->
+                d.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    d.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    d.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                    d.type == AudioDeviceInfo.TYPE_USB_DEVICE
+            }
+            if (wired != null) {
+                val name = wired.productName?.toString()?.takeIf { it.isNotBlank() } ?: "有線／USB 耳機"
+                return@runCatching "耳機 · $name" to 1.06f
+            }
+            val speaker = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            if (speaker != null) {
+                return@runCatching "裝置揚聲器" to 0.96f
+            }
+            "系統預設輸出" to 1.0f
+        }.getOrDefault("系統預設輸出" to 1.0f)
+    }
+
+    fun startForMode(mode: RhythmSourceMode) {
+        currentMode = mode
+        val (devLabel, devGain) = detectOutputDeviceLabel()
+        _outputDeviceLabel.value = devLabel
+        outputDeviceGain = devGain
+        when (mode) {
+            RhythmSourceMode.AUTO -> {
+                if (hasRecordPermission()) {
+                    _activeSourceLabel.value = "Visualizer 輸出混音（自動）"
+                    start()
+                } else {
+                    stopVisualizerOnly()
+                    _activeSourceLabel.value = "逐字時間／輸出裝置（自動退回）"
+                    _captureStatusText.value = "自動模式：未授權 Visualizer，使用逐字時間＋$devLabel 推估"
+                }
+            }
+            RhythmSourceMode.VISUALIZER -> {
+                _activeSourceLabel.value = "Visualizer 輸出混音"
+                start()
+            }
+            RhythmSourceMode.LYRIC_TIMING -> {
+                stopVisualizerOnly()
+                _activeSourceLabel.value = "逐字時間推估"
+                _captureStatusText.value = "依 Media Session 播放位置與歌詞起始點觸發節拍（不需麥克風／權限）"
+            }
+            RhythmSourceMode.AUDIO_DEVICE -> {
+                stopVisualizerOnly()
+                _activeSourceLabel.value = "輸出裝置輔助 ($devLabel)"
+                _captureStatusText.value = "偵測輸出裝置「$devLabel」（增益 ${"%.2f".format(devGain)}x）結合節拍推估"
+            }
+            RhythmSourceMode.BPM_GRID -> {
+                stopVisualizerOnly()
+                _activeSourceLabel.value = "BPM 節拍網格"
+                _captureStatusText.value = "使用穩定內建 BPM 節拍網格（完全不存取音訊）"
+            }
+        }
+    }
+
+    private fun stopVisualizerOnly() {
+        runCatching {
+            visualizer?.enabled = false
+            visualizer?.release()
+        }
+        visualizer = null
+        _isListening.value = false
+        resetOutputs()
+    }
+
     fun hasRecordPermission(): Boolean {
         return ContextCompat.checkSelfPermission(
             context,
@@ -84,8 +177,12 @@ class AudioBeatPulseDetector(private val context: Context) {
     }
 
     fun start() {
+        val (devLabel, devGain) = detectOutputDeviceLabel()
+        _outputDeviceLabel.value = devLabel
+        outputDeviceGain = devGain
         if (!hasRecordPermission()) {
             _isListening.value = false
+            _activeSourceLabel.value = "節拍推估（未授權 Visualizer）"
             _captureStatusText.value = "節拍推估（未授予 Visualizer 系統權限）"
             resetOutputs()
             return

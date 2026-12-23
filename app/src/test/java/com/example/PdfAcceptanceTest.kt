@@ -18,14 +18,31 @@ import com.example.data.remote.MultiSourceLyricsProvider
 import com.example.engine.LyricsEngine
 import com.example.engine.LyricsPlaybackState
 import com.example.service.LiveLyricsNotificationManager
+import com.example.data.model.PipStyleMode
+import com.example.data.model.RhythmSourceMode
+import com.example.data.model.StageBackgroundStyle
+import com.example.data.model.WidgetTextAlign
+import com.example.engine.AudioBeatPulseDetector
 import com.example.ui.components.computeMarqueeEdgeFade
+import com.example.ui.components.extractCoverAccentColors
+import com.example.widget.LyricsAppWidgetProvider
+import com.example.widget.PlaybackControlWidgetProvider
+import com.example.widget.StageLyricsWidgetProvider
+import com.example.widget.VinylWidgetProvider
+import com.example.widget.WidgetArtworkPosition
 import com.example.widget.WidgetInstanceConfig
 import com.example.widget.WidgetInstanceConfigStore
 import com.example.widget.WidgetInstanceCoverStyle
 import com.example.widget.WidgetInstanceThemeColor
+import com.example.widget.WidgetKind
+import com.example.widget.WidgetSecondLineMode
+import com.example.widget.WidgetSizeTemplate
+import com.example.widget.WidgetSizeTier
+import com.example.widget.classifyWidgetSizeTier
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -474,16 +491,278 @@ class PdfAcceptanceTest {
         val stateAtLyric = stateAtCredit.copy(currentLineIndex = 1, positionMs = 22000L)
         assertEquals("三番故里 窗外雨滴打破細碎的玻璃", LiveLyricsNotificationManager.resolveSystemScrollText(stateAtLyric))
 
-        // 4. Exact 3-state marquee edge fade rule
+        // 3b. Compound credit line ("詞/曲：潘雲安") & lyric-document duration fallback
+        val compoundCreditDoc = LyricsDocument(
+            title = "在這座城市遺失了你",
+            artist = "告五人",
+            durationMs = 0L,
+            lines = listOf(
+                LyricLine(startMs = 0L, endMs = 4000L, text = "詞/曲：潘雲安"),
+                LyricLine(startMs = 21436L, endMs = 30079L, text = "三番故里 窗外雨滴打破細碎的玻璃")
+            )
+        )
+        val stateAtCompoundCredit = LyricsPlaybackState(
+            document = compoundCreditDoc,
+            currentLineIndex = 0,
+            positionMs = 1500L,
+            isPlaying = true
+        )
+        assertEquals("♪", LiveLyricsNotificationManager.resolveSystemScrollText(stateAtCompoundCredit))
+        assertEquals(30079L, LiveLyricsNotificationManager.resolveEffectiveDurationMs(stateAtCompoundCredit))
+
+        // 4. Exact marquee edge fade rule:
+        //    no overflow -> (false, false)
+        //    start -> (false, true)
+        //    middle -> (true, true)
+        //    end -> (true, false) [head fades, tail crisp & unclipped!]
         assertEquals(false to false, computeMarqueeEdgeFade(isOverflowing = false, offsetPx = 0f, maxScrollPx = 0f))
         assertEquals(false to true, computeMarqueeEdgeFade(isOverflowing = true, offsetPx = 0f, maxScrollPx = 200f))
         assertEquals(true to true, computeMarqueeEdgeFade(isOverflowing = true, offsetPx = 95f, maxScrollPx = 200f))
-        assertEquals(false to false, computeMarqueeEdgeFade(isOverflowing = true, offsetPx = 200f, maxScrollPx = 200f))
+        assertEquals(true to false, computeMarqueeEdgeFade(isOverflowing = true, offsetPx = 200f, maxScrollPx = 200f))
 
-        // 5. Track-change state clear resets logs & matched candidates cleanly
+        // 5. All 4 PiP modes have distinct, valid Android PiP aspect ratios within [0.4184, 2.39]
+        val ratios = PipStyleMode.entries.map { it.ratioWidth.toFloat() / it.ratioHeight.toFloat() }
+        assertEquals("All 4 PiP modes must have distinct aspect ratios", 4, ratios.toSet().size)
+        ratios.forEach { r ->
+            assertTrue("PiP ratio $r must be within Android bounds [0.4184, 2.39]", r in 0.4184f..2.39f)
+        }
+        assertEquals(2.39f, PipStyleMode.ULTRA_WIDE_BAR.ratioWidth.toFloat() / PipStyleMode.ULTRA_WIDE_BAR.ratioHeight.toFloat(), 0.001f)
+        assertTrue(
+            "FULL_LYRICS_CARD must be vertical portrait card",
+            PipStyleMode.FULL_LYRICS_CARD.ratioWidth < PipStyleMode.FULL_LYRICS_CARD.ratioHeight
+        )
+        assertEquals(PipStyleMode.ULTRA_WIDE_BAR, PipStyleMode.fromStoredName("ULTRA_WIDE_BAR"))
+        assertEquals(PipStyleMode.COMPACT_CARD, PipStyleMode.fromStoredName("FLOATING_BAR"))
+        assertEquals(PipStyleMode.COMPACT_CARD, PipStyleMode.fromStoredName(null))
+
+        // 6. All 5 redesigned desktop widget size tiers classify cleanly
+        assertEquals(WidgetSizeTier.BAR_2X1, classifyWidgetSizeTier(140, 56))
+        assertEquals(WidgetSizeTier.BAR_4X1, classifyWidgetSizeTier(300, 64))
+        assertEquals(WidgetSizeTier.SQUARE_2X2, classifyWidgetSizeTier(150, 140))
+        assertEquals(WidgetSizeTier.STANDARD_4X2, classifyWidgetSizeTier(300, 140))
+        assertEquals(WidgetSizeTier.STAGE_4X4, classifyWidgetSizeTier(310, 290))
+
+        // 7. Track-change state clear resets logs & matched candidates cleanly
         MultiSourceLyricsProvider.clearCurrentTrackFetchState()
         assertTrue(MultiSourceLyricsProvider.lastFetchLogs.value.isEmpty())
         assertTrue(MultiSourceLyricsProvider.matchedSourceCandidates.value.isEmpty())
+    }
+
+    @Test
+    fun v13Upgrade_coverFallback_pip4ModesWith239_rhythmEngine_4Widgets14ConfigsNoGear() {
+        val context = RuntimeEnvironment.getApplication()
+
+        // 1. Neutral deep misty gray fallback when cover art is null (low saturation, NOT rainbow pink/orange)
+        val fallbackColors = extractCoverAccentColors(null)
+        assertTrue("Fallback palette must contain at least 3 tones", fallbackColors.size >= 3)
+        fallbackColors.forEach { c ->
+            val maxC = maxOf(c.red, c.green, c.blue)
+            val minC = minOf(c.red, c.green, c.blue)
+            val sat = if (maxC > 0f) (maxC - minC) / maxC else 0f
+            assertTrue("No-cover fallback color $c must stay low-saturation neutral gray-blue (sat=$sat)", sat < 0.35f)
+            assertTrue("No-cover fallback color $c must be dark misty gray (maxC=$maxC)", maxC <= 0.40f)
+        }
+
+        // 2. DisplayPreferences defaults for 4 PiP modes (2.39:1 ULTRA_WIDE_BAR included, FLOATING_BAR removed)
+        val defaults = DisplayPreferences()
+        assertEquals(PipStyleMode.COMPACT_CARD, defaults.pipStyleMode)
+        assertEquals(108f, defaults.pipCoverSizeDp, 0.01f)
+        assertTrue("pipShowTitle must default to true", defaults.pipShowTitle)
+        assertTrue("pipShowCover must default to true", defaults.pipShowCover)
+        assertEquals(RhythmSourceMode.AUTO, defaults.rhythmSourceMode)
+        assertEquals(5, RhythmSourceMode.entries.size)
+        assertEquals(
+            setOf("ULTRA_WIDE_BAR", "COMPACT_CARD", "VINYL_CARD", "FULL_LYRICS_CARD"),
+            PipStyleMode.entries.map { it.name }.toSet()
+        )
+        assertEquals(PipStyleMode.COMPACT_CARD, PipStyleMode.fromStoredName("FLOATING_BAR"))
+
+        // 3. All 14 WidgetInstanceConfig fields (including showTitle) persist independently per appWidgetId
+        val id101 = 101
+        val id202 = 202
+        val cfg101 = WidgetInstanceConfig(
+            showLyrics = true,
+            showTitle = false,
+            showRefreshButton = false,
+            showTranslation = true,
+            showPlaybackControls = false,
+            themeColor = WidgetInstanceThemeColor.COVER,
+            coverStyle = WidgetInstanceCoverStyle.VINYL,
+            fontSizeSp = 21f,
+            textAlign = WidgetTextAlign.CENTER,
+            secondLineMode = WidgetSecondLineMode.TRANSLATION,
+            vinylSizeDp = 118f,
+            artworkPosition = WidgetArtworkPosition.LEFT,
+            bgDimOpacity = 0.24f,
+            cornerRadiusDp = 28f
+        )
+        val cfg202 = WidgetInstanceConfig(
+            showLyrics = false,
+            showTitle = true,
+            showRefreshButton = true,
+            showTranslation = false,
+            showPlaybackControls = true,
+            themeColor = WidgetInstanceThemeColor.DARK,
+            coverStyle = WidgetInstanceCoverStyle.IMAGE,
+            fontSizeSp = 15f,
+            textAlign = WidgetTextAlign.RIGHT,
+            secondLineMode = WidgetSecondLineMode.NONE,
+            vinylSizeDp = 76f,
+            artworkPosition = WidgetArtworkPosition.RIGHT,
+            bgDimOpacity = 0.50f,
+            cornerRadiusDp = 12f
+        )
+        WidgetInstanceConfigStore.save(context, id101, cfg101)
+        WidgetInstanceConfigStore.save(context, id202, cfg202)
+        assertEquals(cfg101, WidgetInstanceConfigStore.get(context, id101))
+        assertEquals(cfg202, WidgetInstanceConfigStore.get(context, id202))
+        WidgetInstanceConfigStore.delete(context, id101)
+        assertFalse(WidgetInstanceConfigStore.hasSaved(context, id101))
+        assertEquals(cfg202, WidgetInstanceConfigStore.get(context, id202))
+        WidgetInstanceConfigStore.delete(context, id202)
+
+        // 4. 4x1 (PURE_LYRICS) defaults: playback controls hidden & artwork placed on LEFT
+        assertFalse(LyricsAppWidgetProvider.defaultShowControlsForKind(WidgetKind.PURE_LYRICS))
+        assertTrue(LyricsAppWidgetProvider.defaultShowControlsForKind(WidgetKind.VINYL_LYRICS))
+        assertTrue(LyricsAppWidgetProvider.defaultShowControlsForKind(WidgetKind.PLAYBACK_STATUS))
+        assertTrue(LyricsAppWidgetProvider.defaultShowControlsForKind(WidgetKind.LARGE_STAGE))
+        assertEquals(
+            WidgetArtworkPosition.LEFT,
+            LyricsAppWidgetProvider.defaultArtworkPositionForKind(WidgetKind.PURE_LYRICS)
+        )
+
+        // 5. All 4 independent desktop widget providers & templates + ZERO gear icons in any widget layout XML
+        assertEquals(4, LyricsAppWidgetProvider.ALL_PROVIDERS.size)
+        assertEquals(4, WidgetSizeTemplate.entries.size)
+        assertEquals(
+            setOf(
+                VinylWidgetProvider::class.java,
+                LyricsAppWidgetProvider::class.java,
+                PlaybackControlWidgetProvider::class.java,
+                StageLyricsWidgetProvider::class.java
+            ),
+            LyricsAppWidgetProvider.ALL_PROVIDERS.toSet()
+        )
+        val projectDir = java.io.File(System.getProperty("user.dir") ?: ".")
+        val appDir = if (java.io.File(projectDir, "src/main/AndroidManifest.xml").exists()) {
+            projectDir
+        } else {
+            java.io.File(projectDir, "app")
+        }
+        val manifestText = java.io.File(appDir, "src/main/AndroidManifest.xml").readText()
+        assertTrue(manifestText.contains("StageLyricsWidgetProvider"))
+        assertTrue(manifestText.contains("@xml/lyrics_widget_stage_info"))
+        assertTrue(java.io.File(appDir, "src/main/res/xml/lyrics_widget_stage_info.xml").exists())
+
+        listOf(
+            "widget_tier_bar.xml",
+            "widget_tier_square.xml",
+            "widget_tier_standard.xml",
+            "widget_tier_stage.xml",
+            "widget_tier_playback.xml"
+        ).forEach { fileName ->
+            val xml = java.io.File(appDir, "src/main/res/layout/$fileName").readText()
+            assertFalse("$fileName must NOT contain widget_btn_settings gear button", xml.contains("widget_btn_settings"))
+            assertFalse("$fileName must NOT reference ic_widget_settings", xml.contains("ic_widget_settings"))
+            assertTrue("$fileName must define widget_artwork_left", xml.contains("widget_artwork_left"))
+            assertTrue("$fileName must define widget_artwork", xml.contains("android:id=\"@+id/widget_artwork\""))
+        }
+
+        // 6. Rhythm output device detection returns valid non-empty label & positive gain without throwing
+        val detector = AudioBeatPulseDetector(context)
+        val (deviceLabel, deviceGain) = detector.detectOutputDeviceLabel()
+        assertTrue("Output device label must be non-empty", deviceLabel.isNotBlank())
+        assertTrue("Output device gain must be positive", deviceGain > 0f)
+    }
+
+    @Test
+    fun v14_threeFrostedBackgroundModes_tier4x1Defaults_andCleanup() {
+        // 1. StageBackgroundStyle has 3 modes + legacy migration (APPLE_MESH -> APPLE_MUSIC, PEAR_WALL -> RHYTHM_PULSE)
+        assertEquals(
+            listOf(
+                StageBackgroundStyle.APPLE_MUSIC,
+                StageBackgroundStyle.COVER_BLUR,
+                StageBackgroundStyle.RHYTHM_PULSE
+            ),
+            StageBackgroundStyle.entries
+        )
+        assertEquals(StageBackgroundStyle.APPLE_MUSIC, StageBackgroundStyle.fromStoredName("APPLE_MESH"))
+        assertEquals(StageBackgroundStyle.RHYTHM_PULSE, StageBackgroundStyle.fromStoredName("PEAR_WALL"))
+        assertEquals(StageBackgroundStyle.COVER_BLUR, StageBackgroundStyle.fromStoredName("COVER_BLUR"))
+        assertEquals(StageBackgroundStyle.APPLE_MUSIC, StageBackgroundStyle.fromStoredName(null))
+
+        // 2. Stage & PiP background styles are independent preferences
+        val prefs = DisplayPreferences(
+            stageBackgroundStyle = StageBackgroundStyle.COVER_BLUR,
+            pipBackgroundStyle = StageBackgroundStyle.RHYTHM_PULSE
+        )
+        assertEquals(StageBackgroundStyle.COVER_BLUR, prefs.stageBackgroundStyle)
+        assertEquals(StageBackgroundStyle.RHYTHM_PULSE, prefs.pipBackgroundStyle)
+        assertNotEquals(prefs.stageBackgroundStyle, prefs.pipBackgroundStyle)
+
+        // 3. Frosted-matte cover palette extraction keeps saturation soft even for neon covers; null stays misty gray
+        val neonRed = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.rgb(255, 0, 20))
+        }
+        val frostedColors = com.example.ui.components.extractCoverAccentColors(neonRed)
+        assertEquals(5, frostedColors.size)
+        val hsv = FloatArray(3)
+        frostedColors.forEach { c ->
+            android.graphics.Color.colorToHSV(
+                android.graphics.Color.rgb((c.red * 255).toInt(), (c.green * 255).toInt(), (c.blue * 255).toInt()),
+                hsv
+            )
+            assertTrue("Frosted palette saturation must stay soft (<= 0.55), got ${hsv[1]}", hsv[1] <= 0.55f)
+        }
+        val nullColors = com.example.ui.components.extractCoverAccentColors(null)
+        assertEquals(5, nullColors.size)
+        nullColors.forEach { c ->
+            android.graphics.Color.colorToHSV(
+                android.graphics.Color.rgb((c.red * 255).toInt(), (c.green * 255).toInt(), (c.blue * 255).toInt()),
+                hsv
+            )
+            assertTrue("No-cover fallback must stay neutral misty gray (sat <= 0.30), got ${hsv[1]}", hsv[1] <= 0.30f)
+        }
+        neonRed.recycle()
+
+        // 4. Tier-based 4x1 & 2x1 defaults apply to ALL widget kinds (even VINYL_LYRICS / PLAYBACK_STATUS / LARGE_STAGE resized to 4x1)
+        WidgetKind.entries.forEach { kind ->
+            assertFalse(
+                "$kind in BAR_4X1 must hide playback controls by default",
+                LyricsAppWidgetProvider.defaultShowControlsFor(kind, WidgetSizeTier.BAR_4X1)
+            )
+            assertFalse(
+                "$kind in BAR_2X1 must hide playback controls by default",
+                LyricsAppWidgetProvider.defaultShowControlsFor(kind, WidgetSizeTier.BAR_2X1)
+            )
+            assertEquals(
+                "$kind in BAR_4X1 must place artwork LEFT by default",
+                WidgetArtworkPosition.LEFT,
+                LyricsAppWidgetProvider.defaultArtworkPositionFor(kind, WidgetSizeTier.BAR_4X1)
+            )
+            assertEquals(
+                "$kind in BAR_2X1 must place artwork LEFT by default",
+                WidgetArtworkPosition.LEFT,
+                LyricsAppWidgetProvider.defaultArtworkPositionFor(kind, WidgetSizeTier.BAR_2X1)
+            )
+        }
+        assertTrue(LyricsAppWidgetProvider.defaultShowControlsFor(WidgetKind.VINYL_LYRICS, WidgetSizeTier.STANDARD_4X2))
+        assertEquals(
+            WidgetArtworkPosition.RIGHT,
+            LyricsAppWidgetProvider.defaultArtworkPositionFor(WidgetKind.VINYL_LYRICS, WidgetSizeTier.STANDARD_4X2)
+        )
+
+        // 5. Unused ic_widget_settings.xml drawable must be deleted
+        val projectDir = java.io.File(System.getProperty("user.dir") ?: ".")
+        val appDir = if (java.io.File(projectDir, "src/main/AndroidManifest.xml").exists()) {
+            projectDir
+        } else {
+            java.io.File(projectDir, "app")
+        }
+        assertFalse(
+            "Unused ic_widget_settings.xml drawable must be removed",
+            java.io.File(appDir, "src/main/res/drawable/ic_widget_settings.xml").exists()
+        )
     }
 }
 

@@ -119,6 +119,7 @@ fun HomeScreen(
     onStageTextAlignChange: (StageTextAlignMode) -> Unit,
     onStageLineSpacingChange: (StageLineSpacing) -> Unit,
     onStageBgDimOpacityChange: (Float) -> Unit,
+    onStageBackgroundStyleChange: (com.example.data.model.StageBackgroundStyle) -> Unit = {},
     onStageShowPronunciationChange: (Boolean) -> Unit,
     onForceRefetch: () -> Unit,
     onClearCache: () -> Unit,
@@ -146,6 +147,9 @@ fun HomeScreen(
     onDisconnectSpotify: () -> Unit = {},
     onCopyTextMessage: (String) -> Unit = {},
     liveBeatValue: Float = beatEnergy,
+    outputDeviceLabel: String = "",
+    activeRhythmSourceLabel: String = "",
+    onRhythmSourceModeChange: (com.example.data.model.RhythmSourceMode) -> Unit = {},
     libraryTracks: List<com.example.data.local.CachedLyricEntity> = emptyList(),
     onSelectCachedTrack: (com.example.data.local.CachedLyricEntity) -> Unit = {},
     onDeleteCachedTrack: (Long) -> Unit = {},
@@ -209,6 +213,8 @@ fun HomeScreen(
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFF8E8E93),
+                            endHoldMs = 5_000L,
+                            seamlessLoop = true,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -482,6 +488,7 @@ fun HomeScreen(
             onStageTextAlignChange = onStageTextAlignChange,
             onStageLineSpacingChange = onStageLineSpacingChange,
             onStageBgDimOpacityChange = onStageBgDimOpacityChange,
+            onStageBackgroundStyleChange = onStageBackgroundStyleChange,
             onStageAnchorChange = onStageAnchorChange,
             onStageShowPronunciationChange = onStageShowPronunciationChange,
             onChineseModeChange = onChineseModeChange,
@@ -515,7 +522,11 @@ fun HomeScreen(
             onDeleteCachedTrack = onDeleteCachedTrack,
             onDeleteCachedTracks = onDeleteCachedTracks,
             onSaveCustomLrc = onSaveCustomLrc,
-            onAdjustOffset = onAdjustOffset
+            onAdjustOffset = onAdjustOffset,
+            hasCoverArt = state.coverArtBitmap != null && !state.coverArtBitmap.isRecycled,
+            outputDeviceLabel = outputDeviceLabel,
+            activeRhythmSourceLabel = activeRhythmSourceLabel,
+            onRhythmSourceModeChange = onRhythmSourceModeChange
         )
     }
 }

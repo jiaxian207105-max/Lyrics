@@ -25,6 +25,7 @@ import com.example.data.model.PipAspectMode
 import com.example.data.model.PipSecondLineMode
 import com.example.data.model.PipStyleMode
 import com.example.data.model.PlaybackSourceMode
+import com.example.data.model.RhythmSourceMode
 import com.example.data.model.StageBackgroundStyle
 import com.example.data.model.StageLineSpacing
 import com.example.data.model.StageTextAlignMode
@@ -72,6 +73,7 @@ class PreferencesRepository(private val context: Context) {
         val STAGE_LETTER_SPACING_EM = floatPreferencesKey("stage_letter_spacing_em")
         val STAGE_LINE_HEIGHT_MULT = floatPreferencesKey("stage_line_height_mult")
         val STAGE_BG_STYLE = stringPreferencesKey("stage_background_style")
+        val PIP_BG_STYLE = stringPreferencesKey("pip_background_style")
         val LIQUID_GLASS_STRENGTH = floatPreferencesKey("liquid_glass_strength")
         val HDR_GLOW_INTENSITY = floatPreferencesKey("hdr_glow_intensity")
         val BLUETOOTH_LYRICS_ENABLED = booleanPreferencesKey("bluetooth_lyrics_enabled")
@@ -91,14 +93,18 @@ class PreferencesRepository(private val context: Context) {
         val PIP_STYLE_MODE = stringPreferencesKey("pip_style_mode")
         val PIP_SECOND_LINE_MODE = stringPreferencesKey("pip_second_line_mode")
         val PIP_CORNER_RADIUS = floatPreferencesKey("pip_corner_radius_dp")
+        val PIP_COVER_SIZE_DP = floatPreferencesKey("pip_cover_size_dp")
         val AUTO_ENTER_PIP = booleanPreferencesKey("auto_enter_pip")
         val PIP_FONT_SIZE = floatPreferencesKey("pip_font_size_sp")
         val PIP_TEXT_ALIGN = stringPreferencesKey("pip_text_align")
         val PIP_ACCENT_COLOR = stringPreferencesKey("pip_accent_color")
         val PIP_SHOW_TRANSLATION = booleanPreferencesKey("pip_show_translation")
+        val PIP_SHOW_TITLE = booleanPreferencesKey("pip_show_title")
+        val PIP_SHOW_COVER = booleanPreferencesKey("pip_show_cover")
         val PIP_SHOW_BG = booleanPreferencesKey("pip_show_bg")
         val PIP_BG_DIM = floatPreferencesKey("pip_bg_dim_opacity")
         val PIP_WORD_BY_WORD = booleanPreferencesKey("pip_word_by_word")
+        val RHYTHM_SOURCE_MODE = stringPreferencesKey("rhythm_source_mode")
         val CHINESE_MODE = stringPreferencesKey("chinese_mode")
         val LYRIC_OFFSET_MS = longPreferencesKey("lyric_offset_ms")
         val GLOBAL_LYRIC_DELAY_MS = longPreferencesKey("global_lyric_delay_ms")
@@ -169,9 +175,8 @@ class PreferencesRepository(private val context: Context) {
             stageFontWeightValue = (prefs[Keys.STAGE_FONT_WEIGHT_VALUE] ?: 800).coerceIn(400, 900),
             stageLetterSpacingEm = (prefs[Keys.STAGE_LETTER_SPACING_EM] ?: 0.01f).coerceIn(-0.02f, 0.12f),
             stageLineHeightMultiplier = (prefs[Keys.STAGE_LINE_HEIGHT_MULT] ?: 1.25f).coerceIn(1.05f, 1.65f),
-            stageBackgroundStyle = prefs[Keys.STAGE_BG_STYLE]?.let {
-                runCatching { StageBackgroundStyle.valueOf(it) }.getOrNull()
-            } ?: StageBackgroundStyle.APPLE_MESH,
+            stageBackgroundStyle = StageBackgroundStyle.fromStoredName(prefs[Keys.STAGE_BG_STYLE]),
+            pipBackgroundStyle = StageBackgroundStyle.fromStoredName(prefs[Keys.PIP_BG_STYLE]),
             liquidGlassStrength = prefs[Keys.LIQUID_GLASS_STRENGTH] ?: 0.65f,
             hdrGlowIntensity = prefs[Keys.HDR_GLOW_INTENSITY] ?: 0.65f,
             bluetoothLyricsEnabled = prefs[Keys.BLUETOOTH_LYRICS_ENABLED] ?: false,
@@ -198,13 +203,12 @@ class PreferencesRepository(private val context: Context) {
             pipAspectMode = prefs[Keys.PIP_ASPECT_MODE]?.let {
                 runCatching { PipAspectMode.valueOf(it) }.getOrNull()
             } ?: PipAspectMode.WIDE_BAR_21_9,
-            pipStyleMode = prefs[Keys.PIP_STYLE_MODE]?.let {
-                runCatching { PipStyleMode.valueOf(it) }.getOrNull()
-            } ?: PipStyleMode.FLOATING_BAR,
+            pipStyleMode = PipStyleMode.fromStoredName(prefs[Keys.PIP_STYLE_MODE]),
             pipSecondLineMode = prefs[Keys.PIP_SECOND_LINE_MODE]?.let {
                 runCatching { PipSecondLineMode.valueOf(it) }.getOrNull()
             } ?: PipSecondLineMode.NEXT_LINE,
             pipCornerRadiusDp = (prefs[Keys.PIP_CORNER_RADIUS] ?: 18f).coerceIn(0f, 32f),
+            pipCoverSizeDp = (prefs[Keys.PIP_COVER_SIZE_DP] ?: 108f).coerceIn(40f, 148f),
             autoEnterPip = prefs[Keys.AUTO_ENTER_PIP] ?: true,
             pipFontSizeSp = prefs[Keys.PIP_FONT_SIZE] ?: 18f,
             pipTextAlign = prefs[Keys.PIP_TEXT_ALIGN]?.let {
@@ -214,9 +218,14 @@ class PreferencesRepository(private val context: Context) {
                 runCatching { WidgetAccentColor.valueOf(it) }.getOrNull()
             } ?: WidgetAccentColor.PURE_WHITE,
             pipShowTranslation = prefs[Keys.PIP_SHOW_TRANSLATION] ?: false,
+            pipShowTitle = prefs[Keys.PIP_SHOW_TITLE] ?: true,
+            pipShowCover = prefs[Keys.PIP_SHOW_COVER] ?: true,
             pipShowBackground = prefs[Keys.PIP_SHOW_BG] ?: true,
             pipBgDimOpacity = prefs[Keys.PIP_BG_DIM] ?: 0.22f,
             pipWordByWord = prefs[Keys.PIP_WORD_BY_WORD] ?: true,
+            rhythmSourceMode = prefs[Keys.RHYTHM_SOURCE_MODE]?.let {
+                runCatching { RhythmSourceMode.valueOf(it) }.getOrNull()
+            } ?: RhythmSourceMode.AUTO,
             chineseMode = prefs[Keys.CHINESE_MODE]?.let {
                 runCatching { ChineseConversionMode.valueOf(it) }.getOrNull()
             } ?: ChineseConversionMode.TRADITIONAL,
@@ -368,6 +377,10 @@ class PreferencesRepository(private val context: Context) {
         context.lyricPrefsDataStore.edit { it[Keys.STAGE_BG_STYLE] = style.name }
     }
 
+    suspend fun setPipBackgroundStyle(style: StageBackgroundStyle) {
+        context.lyricPrefsDataStore.edit { it[Keys.PIP_BG_STYLE] = style.name }
+    }
+
     suspend fun setLiquidGlassStrength(strength: Float) {
         context.lyricPrefsDataStore.edit { it[Keys.LIQUID_GLASS_STRENGTH] = strength.coerceIn(0f, 1f) }
     }
@@ -487,6 +500,10 @@ class PreferencesRepository(private val context: Context) {
         context.lyricPrefsDataStore.edit { it[Keys.PIP_CORNER_RADIUS] = radiusDp.coerceIn(0f, 32f) }
     }
 
+    suspend fun setPipCoverSizeDp(sizeDp: Float) {
+        context.lyricPrefsDataStore.edit { it[Keys.PIP_COVER_SIZE_DP] = sizeDp.coerceIn(40f, 148f) }
+    }
+
     suspend fun setAutoEnterPip(enabled: Boolean) {
         context.lyricPrefsDataStore.edit { it[Keys.AUTO_ENTER_PIP] = enabled }
     }
@@ -507,6 +524,14 @@ class PreferencesRepository(private val context: Context) {
         context.lyricPrefsDataStore.edit { it[Keys.PIP_SHOW_TRANSLATION] = show }
     }
 
+    suspend fun setPipShowTitle(show: Boolean) {
+        context.lyricPrefsDataStore.edit { it[Keys.PIP_SHOW_TITLE] = show }
+    }
+
+    suspend fun setPipShowCover(show: Boolean) {
+        context.lyricPrefsDataStore.edit { it[Keys.PIP_SHOW_COVER] = show }
+    }
+
     suspend fun setPipShowBackground(show: Boolean) {
         context.lyricPrefsDataStore.edit { it[Keys.PIP_SHOW_BG] = show }
     }
@@ -517,6 +542,10 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setPipWordByWord(enabled: Boolean) {
         context.lyricPrefsDataStore.edit { it[Keys.PIP_WORD_BY_WORD] = enabled }
+    }
+
+    suspend fun setRhythmSourceMode(mode: RhythmSourceMode) {
+        context.lyricPrefsDataStore.edit { it[Keys.RHYTHM_SOURCE_MODE] = mode.name }
     }
 
     suspend fun setChineseMode(mode: ChineseConversionMode) {

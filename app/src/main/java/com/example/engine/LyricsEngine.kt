@@ -858,6 +858,10 @@ class LyricsEngine(
         scope.launch { preferencesRepository.setStageBackgroundStyle(style) }
     }
 
+    fun setPipBackgroundStyle(style: com.example.data.model.StageBackgroundStyle) {
+        scope.launch { preferencesRepository.setPipBackgroundStyle(style) }
+    }
+
     fun setLiquidGlassStrength(strength: Float) {
         scope.launch { preferencesRepository.setLiquidGlassStrength(strength) }
     }
@@ -886,7 +890,6 @@ class LyricsEngine(
     ) {
         scope.launch {
             preferencesRepository.saveSpotifyAuth(accessToken, refreshToken, expiresAtMs, userDisplayName)
-            preferencesRepository.setPlaybackSourceMode(PlaybackSourceMode.SPOTIFY_WEB_API)
         }
     }
 
@@ -1068,6 +1071,22 @@ class LyricsEngine(
 
     fun setPipWordByWord(enabled: Boolean) {
         scope.launch { preferencesRepository.setPipWordByWord(enabled) }
+    }
+
+    fun setPipShowTitle(show: Boolean) {
+        scope.launch { preferencesRepository.setPipShowTitle(show) }
+    }
+
+    fun setPipShowCover(show: Boolean) {
+        scope.launch { preferencesRepository.setPipShowCover(show) }
+    }
+
+    fun setPipCoverSizeDp(sizeDp: Float) {
+        scope.launch { preferencesRepository.setPipCoverSizeDp(sizeDp) }
+    }
+
+    fun setRhythmSourceMode(mode: com.example.data.model.RhythmSourceMode) {
+        scope.launch { preferencesRepository.setRhythmSourceMode(mode) }
     }
 
     fun translateCurrentLyrics(

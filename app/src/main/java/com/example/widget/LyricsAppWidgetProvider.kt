@@ -16,25 +16,70 @@ import android.widget.RemoteViews
 import com.example.LyricFlowApp
 import com.example.MainActivity
 import com.example.R
+import com.example.data.lyrics.ChineseConverter
 import com.example.data.model.WidgetLayoutPreset
 import com.example.data.model.WidgetTextAlign
 import com.example.data.model.WidgetThemeStyle
 import com.example.engine.LyricsPlaybackState
 import com.example.service.LiveLyricsControlReceiver
 
-enum class WidgetSizeTemplate(val label: String, val providerClass: Class<out AppWidgetProvider>) {
-    LYRICS_WIDGET("歌詞小工具", LyricsAppWidgetProvider::class.java),
-    VINYL_WIDGET("黑膠轉盤小工具", VinylWidgetProvider::class.java),
-    PLAYBACK_CONTROL_WIDGET("播放控制小工具", PlaybackControlWidgetProvider::class.java)
+enum class WidgetKind(val label: String) {
+    PURE_LYRICS("純歌詞"),
+    VINYL_LYRICS("黑膠歌詞"),
+    PLAYBACK_STATUS("播放狀態"),
+    LARGE_STAGE("大版面歌詞")
+}
+
+enum class WidgetSizeTemplate(
+    val label: String,
+    val providerClass: Class<out AppWidgetProvider>,
+    val kind: WidgetKind
+) {
+    VINYL_WIDGET("黑膠歌詞", VinylWidgetProvider::class.java, WidgetKind.VINYL_LYRICS),
+    LYRICS_WIDGET("純歌詞", LyricsAppWidgetProvider::class.java, WidgetKind.PURE_LYRICS),
+    PLAYBACK_CONTROL_WIDGET("播放狀態", PlaybackControlWidgetProvider::class.java, WidgetKind.PLAYBACK_STATUS),
+    STAGE_WIDGET("大版面歌詞", StageLyricsWidgetProvider::class.java, WidgetKind.LARGE_STAGE)
 }
 
 /**
- * Widget 1: Synced Lyrics Widget (real blurred cover art / per-instance theme + current / next / translation lines).
- * Also serves as the central dispatcher updating all 3 specialized widget providers in real time,
- * including per-instance configuration, multi-size adaptation (2x1 / 4x1 / 2x2 / 4x2 / 4x4),
- * and live desktop vinyl disc rotation.
+ * Five adaptive desktop widget size tiers mapped to dedicated RemoteViews XML layouts:
+ * - BAR_2X1 / BAR_4X1 -> widget_tier_bar.xml
+ * - SQUARE_2X2 -> widget_tier_square.xml
+ * - STANDARD_4X2 -> widget_tier_standard.xml (iOS Dynamic Lyrics flagship layout)
+ * - STAGE_4X4 -> widget_tier_stage.xml (centered multi-line lyrics + bottom dock)
+ */
+enum class WidgetSizeTier(val layoutResId: Int) {
+    BAR_2X1(R.layout.widget_tier_bar),
+    BAR_4X1(R.layout.widget_tier_bar),
+    SQUARE_2X2(R.layout.widget_tier_square),
+    STANDARD_4X2(R.layout.widget_tier_standard),
+    STAGE_4X4(R.layout.widget_tier_stage)
+}
+
+/**
+ * Pure classifier mapping AppWidgetManager (minWidthDp, minHeightDp) into one of the 5 adaptive tiers.
+ */
+fun classifyWidgetSizeTier(minWidthDp: Int, minHeightDp: Int): WidgetSizeTier = when {
+    minHeightDp < 88 -> if (minWidthDp < 185) WidgetSizeTier.BAR_2X1 else WidgetSizeTier.BAR_4X1
+    minHeightDp >= 185 -> WidgetSizeTier.STAGE_4X4
+    minWidthDp < 185 -> WidgetSizeTier.SQUARE_2X2
+    else -> WidgetSizeTier.STANDARD_4X2
+}
+
+/**
+ * Unified Home Screen App Widget Provider supporting:
+ * - 4 distinct registered providers (純歌詞 / 黑膠歌詞 / 播放狀態 / 大版面歌詞)
+ * - 5 adaptive sizes (2x1, 4x1, 2x2, 4x2, 4x4)
+ * - 14 strictly independent per-appWidgetId settings via launcher long-press (WidgetConfigActivity)
+ * - Live spinning vinyl turntable rotation & real progress bar on Playback Status widget
  */
 open class LyricsAppWidgetProvider : AppWidgetProvider() {
+
+    protected open val defaultCoverStyle: WidgetInstanceCoverStyle
+        get() = WidgetInstanceCoverStyle.IMAGE
+
+    protected open val widgetKind: WidgetKind
+        get() = WidgetKind.PURE_LYRICS
 
     override fun onUpdate(
         context: Context,
@@ -45,7 +90,14 @@ open class LyricsAppWidgetProvider : AppWidgetProvider() {
         val state = app?.lyricsEngine?.state?.value ?: LyricsPlaybackState()
         for (widgetId in appWidgetIds) {
             val options = appWidgetManager.getAppWidgetOptions(widgetId)
-            val views = buildLyricsRemoteViews(context, widgetId, state, options)
+            val views = buildWidgetRemoteViews(
+                context = context,
+                appWidgetId = widgetId,
+                state = state,
+                options = options,
+                defaultCoverStyle = defaultCoverStyle,
+                widgetKind = widgetKind
+            )
             appWidgetManager.updateAppWidget(widgetId, views)
         }
     }
@@ -59,7 +111,14 @@ open class LyricsAppWidgetProvider : AppWidgetProvider() {
         super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
         val app = context.applicationContext as? LyricFlowApp
         val state = app?.lyricsEngine?.state?.value ?: LyricsPlaybackState()
-        val views = buildLyricsRemoteViews(context, appWidgetId, state, newOptions)
+        val views = buildWidgetRemoteViews(
+            context = context,
+            appWidgetId = appWidgetId,
+            state = state,
+            options = newOptions,
+            defaultCoverStyle = defaultCoverStyle,
+            widgetKind = widgetKind
+        )
         appWidgetManager.updateAppWidget(appWidgetId, views)
     }
 
@@ -71,11 +130,113 @@ open class LyricsAppWidgetProvider : AppWidgetProvider() {
     }
 
     companion object {
-        private val ALL_PROVIDERS = listOf(
-            LyricsAppWidgetProvider::class.java,
+        val ALL_PROVIDERS: List<Class<out AppWidgetProvider>> = listOf(
             VinylWidgetProvider::class.java,
-            PlaybackControlWidgetProvider::class.java
+            LyricsAppWidgetProvider::class.java,
+            PlaybackControlWidgetProvider::class.java,
+            StageLyricsWidgetProvider::class.java
         )
+
+        fun widgetKindForProvider(providerClassName: String?): WidgetKind = when (providerClassName) {
+            VinylWidgetProvider::class.java.name -> WidgetKind.VINYL_LYRICS
+            PlaybackControlWidgetProvider::class.java.name -> WidgetKind.PLAYBACK_STATUS
+            StageLyricsWidgetProvider::class.java.name -> WidgetKind.LARGE_STAGE
+            else -> WidgetKind.PURE_LYRICS
+        }
+
+        fun defaultCoverForProvider(
+            providerClassName: String?,
+            state: LyricsPlaybackState?
+        ): WidgetInstanceCoverStyle = when (providerClassName) {
+            VinylWidgetProvider::class.java.name -> WidgetInstanceCoverStyle.VINYL
+            PlaybackControlWidgetProvider::class.java.name -> WidgetInstanceCoverStyle.IMAGE
+            StageLyricsWidgetProvider::class.java.name -> WidgetInstanceCoverStyle.IMAGE
+            else -> if (state?.preferences?.widgetLayoutPreset == WidgetLayoutPreset.VINYL_DISC) {
+                WidgetInstanceCoverStyle.VINYL
+            } else {
+                WidgetInstanceCoverStyle.IMAGE
+            }
+        }
+
+        fun defaultShowControlsForKind(kind: WidgetKind): Boolean = kind != WidgetKind.PURE_LYRICS
+
+        fun defaultArtworkPositionForKind(kind: WidgetKind): WidgetArtworkPosition = when (kind) {
+            WidgetKind.PURE_LYRICS, WidgetKind.PLAYBACK_STATUS, WidgetKind.LARGE_STAGE -> WidgetArtworkPosition.LEFT
+            WidgetKind.VINYL_LYRICS -> WidgetArtworkPosition.RIGHT
+        }
+
+        /**
+         * Tier-aware defaults: any uncustomized widget rendered in BAR_2X1 or BAR_4X1 tier
+         * (including a Vinyl / Playback / Stage widget resized down to 4x1) hides playback controls
+         * and places artwork on the LEFT by default. Customized instances always keep saved values.
+         */
+        fun defaultShowControlsFor(kind: WidgetKind, tier: WidgetSizeTier): Boolean = when (tier) {
+            WidgetSizeTier.BAR_2X1, WidgetSizeTier.BAR_4X1 -> false
+            else -> defaultShowControlsForKind(kind)
+        }
+
+        fun defaultArtworkPositionFor(kind: WidgetKind, tier: WidgetSizeTier): WidgetArtworkPosition = when (tier) {
+            WidgetSizeTier.BAR_2X1, WidgetSizeTier.BAR_4X1 -> WidgetArtworkPosition.LEFT
+            else -> defaultArtworkPositionForKind(kind)
+        }
+
+        fun resolveWidgetTier(widgetKind: WidgetKind, options: Bundle?): WidgetSizeTier {
+            val defaultW = 280
+            val defaultH = when (widgetKind) {
+                WidgetKind.PURE_LYRICS -> 64
+                WidgetKind.LARGE_STAGE -> 260
+                else -> 130
+            }
+            val minWidthDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, defaultW)
+                ?.takeIf { it > 0 } ?: defaultW
+            val minHeightDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, defaultH)
+                ?.takeIf { it > 0 } ?: defaultH
+            return when (widgetKind) {
+                WidgetKind.LARGE_STAGE -> if (minHeightDp < 140) classifyWidgetSizeTier(minWidthDp, minHeightDp) else WidgetSizeTier.STAGE_4X4
+                WidgetKind.PURE_LYRICS -> if (minHeightDp < 92) {
+                    if (minWidthDp < 185) WidgetSizeTier.BAR_2X1 else WidgetSizeTier.BAR_4X1
+                } else classifyWidgetSizeTier(minWidthDp, minHeightDp)
+                else -> classifyWidgetSizeTier(minWidthDp, minHeightDp)
+            }
+        }
+
+        private fun resolveInstanceConfig(
+            context: Context,
+            appWidgetId: Int,
+            state: LyricsPlaybackState,
+            fallbackCoverStyle: WidgetInstanceCoverStyle,
+            widgetKind: WidgetKind,
+            tier: WidgetSizeTier
+        ): Pair<WidgetInstanceConfig, Boolean> {
+            val defaultControls = defaultShowControlsFor(widgetKind, tier)
+            val defaultArtPos = defaultArtworkPositionFor(widgetKind, tier)
+            val hasSaved = WidgetInstanceConfigStore.hasSaved(context, appWidgetId)
+            if (hasSaved) {
+                return WidgetInstanceConfigStore.get(
+                    context = context,
+                    appWidgetId = appWidgetId,
+                    defaultCoverStyle = fallbackCoverStyle,
+                    defaultShowPlaybackControls = defaultControls,
+                    defaultArtworkPosition = defaultArtPos
+                ) to true
+            }
+            val prefs = state.preferences
+            val mappedTheme = when (prefs.widgetTheme) {
+                WidgetThemeStyle.WARM_LIGHT -> WidgetInstanceThemeColor.LIGHT
+                WidgetThemeStyle.DARK_GLASS -> WidgetInstanceThemeColor.DARK
+                WidgetThemeStyle.NEON_STAGE -> WidgetInstanceThemeColor.PINK_YELLOW
+                else -> WidgetInstanceThemeColor.COVER
+            }
+            return WidgetInstanceConfig(
+                showLyrics = true,
+                showRefreshButton = true,
+                showTranslation = prefs.widgetShowTranslation,
+                showPlaybackControls = defaultControls,
+                themeColor = mappedTheme,
+                coverStyle = fallbackCoverStyle,
+                artworkPosition = defaultArtPos
+            ) to false
+        }
 
         fun updateSingleWidget(
             context: Context,
@@ -88,122 +249,79 @@ open class LyricsAppWidgetProvider : AppWidgetProvider() {
                 manager.getAppWidgetInfo(appWidgetId)?.provider?.className
             }.getOrNull()
             val options = runCatching { manager.getAppWidgetOptions(appWidgetId) }.getOrNull()
-            val views = when (providerClassName) {
-                VinylWidgetProvider::class.java.name ->
-                    buildVinylRemoteViews(context, appWidgetId, state, options, vinylRotationDeg)
-                PlaybackControlWidgetProvider::class.java.name ->
-                    buildPlaybackControlRemoteViews(context, appWidgetId, state, options, vinylRotationDeg)
-                else ->
-                    buildLyricsRemoteViews(context, appWidgetId, state, options, vinylRotationDeg)
-            }
+            val fallbackCover = defaultCoverForProvider(providerClassName, state)
+            val kind = widgetKindForProvider(providerClassName)
+            val views = buildWidgetRemoteViews(
+                context = context,
+                appWidgetId = appWidgetId,
+                state = state,
+                options = options,
+                defaultCoverStyle = fallbackCover,
+                widgetKind = kind,
+                vinylRotationDeg = vinylRotationDeg
+            )
             runCatching { manager.updateAppWidget(appWidgetId, views) }
         }
 
         fun updateAllWidgets(context: Context, state: LyricsPlaybackState) {
             val manager = AppWidgetManager.getInstance(context)
-            runCatching {
-                val lyricsIds = manager.getAppWidgetIds(ComponentName(context, LyricsAppWidgetProvider::class.java))
-                for (id in lyricsIds) {
-                    val options = manager.getAppWidgetOptions(id)
-                    manager.updateAppWidget(id, buildLyricsRemoteViews(context, id, state, options))
-                }
-            }
-            runCatching {
-                val vinylIds = manager.getAppWidgetIds(ComponentName(context, VinylWidgetProvider::class.java))
-                for (id in vinylIds) {
-                    val options = manager.getAppWidgetOptions(id)
-                    manager.updateAppWidget(id, buildVinylRemoteViews(context, id, state, options))
-                }
-            }
-            runCatching {
-                val controlIds = manager.getAppWidgetIds(ComponentName(context, PlaybackControlWidgetProvider::class.java))
-                for (id in controlIds) {
-                    val options = manager.getAppWidgetOptions(id)
-                    manager.updateAppWidget(id, buildPlaybackControlRemoteViews(context, id, state, options))
-                }
-            }
-        }
-
-        /**
-         * Returns true if any active home-screen widget instance currently renders a spinning vinyl disc.
-         */
-        fun hasSpinningVinylWidgets(context: Context, state: LyricsPlaybackState? = null): Boolean {
-            val manager = AppWidgetManager.getInstance(context)
-            val globalLyricsVinyl = state?.preferences?.widgetLayoutPreset == WidgetLayoutPreset.VINYL_DISC
-            val vinylIds = runCatching {
-                manager.getAppWidgetIds(ComponentName(context, VinylWidgetProvider::class.java))
-            }.getOrDefault(IntArray(0))
-            if (vinylIds.any { id ->
-                    WidgetInstanceConfigStore.get(context, id, WidgetInstanceCoverStyle.VINYL).coverStyle == WidgetInstanceCoverStyle.VINYL
-                }
-            ) return true
-
-            val lyricsIds = runCatching {
-                manager.getAppWidgetIds(ComponentName(context, LyricsAppWidgetProvider::class.java))
-            }.getOrDefault(IntArray(0))
-            if (lyricsIds.any { id ->
-                    if (WidgetInstanceConfigStore.hasSaved(context, id)) {
-                        WidgetInstanceConfigStore.get(context, id, WidgetInstanceCoverStyle.IMAGE).coverStyle == WidgetInstanceCoverStyle.VINYL
-                    } else {
-                        globalLyricsVinyl
+            for (providerClass in ALL_PROVIDERS) {
+                runCatching {
+                    val ids = manager.getAppWidgetIds(ComponentName(context, providerClass))
+                    val fallbackCover = defaultCoverForProvider(providerClass.name, state)
+                    val kind = widgetKindForProvider(providerClass.name)
+                    for (id in ids) {
+                        val options = manager.getAppWidgetOptions(id)
+                        val views = buildWidgetRemoteViews(context, id, state, options, fallbackCover, kind)
+                        manager.updateAppWidget(id, views)
                     }
                 }
-            ) return true
-
-            val controlIds = runCatching {
-                manager.getAppWidgetIds(ComponentName(context, PlaybackControlWidgetProvider::class.java))
-            }.getOrDefault(IntArray(0))
-            return controlIds.any { id ->
-                WidgetInstanceConfigStore.hasSaved(context, id) &&
-                    WidgetInstanceConfigStore.get(context, id, WidgetInstanceCoverStyle.IMAGE).coverStyle == WidgetInstanceCoverStyle.VINYL
             }
         }
 
-        /**
-         * Lightweight periodic tick that refreshes ONLY widget instances displaying a spinning vinyl disc
-         * so the desktop turntable smoothly rotates during playback without waking unrelated widgets.
-         */
+        fun hasSpinningVinylWidgets(context: Context, state: LyricsPlaybackState? = null): Boolean {
+            val manager = AppWidgetManager.getInstance(context)
+            return ALL_PROVIDERS.any { providerClass ->
+                val ids = runCatching {
+                    manager.getAppWidgetIds(ComponentName(context, providerClass))
+                }.getOrDefault(IntArray(0))
+                val fallbackCover = defaultCoverForProvider(providerClass.name, state)
+                ids.any { id ->
+                    if (WidgetInstanceConfigStore.hasSaved(context, id)) {
+                        WidgetInstanceConfigStore.get(context, id, fallbackCover).coverStyle == WidgetInstanceCoverStyle.VINYL
+                    } else {
+                        fallbackCover == WidgetInstanceCoverStyle.VINYL
+                    }
+                }
+            }
+        }
+
         fun updateSpinningWidgets(
             context: Context,
             state: LyricsPlaybackState,
             rotationDeg: Float
         ) {
             val manager = AppWidgetManager.getInstance(context)
-            val globalLyricsVinyl = state.preferences.widgetLayoutPreset == WidgetLayoutPreset.VINYL_DISC
-
-            runCatching {
-                val vinylIds = manager.getAppWidgetIds(ComponentName(context, VinylWidgetProvider::class.java))
-                for (id in vinylIds) {
-                    val cfg = WidgetInstanceConfigStore.get(context, id, WidgetInstanceCoverStyle.VINYL)
-                    if (cfg.coverStyle == WidgetInstanceCoverStyle.VINYL) {
+            for (providerClass in ALL_PROVIDERS) {
+                runCatching {
+                    val ids = manager.getAppWidgetIds(ComponentName(context, providerClass))
+                    val fallbackCover = defaultCoverForProvider(providerClass.name, state)
+                    val kind = widgetKindForProvider(providerClass.name)
+                    for (id in ids) {
                         val options = manager.getAppWidgetOptions(id)
-                        manager.updateAppWidget(id, buildVinylRemoteViews(context, id, state, options, rotationDeg))
-                    }
-                }
-            }
-            runCatching {
-                val lyricsIds = manager.getAppWidgetIds(ComponentName(context, LyricsAppWidgetProvider::class.java))
-                for (id in lyricsIds) {
-                    val hasSaved = WidgetInstanceConfigStore.hasSaved(context, id)
-                    val isVinyl = if (hasSaved) {
-                        WidgetInstanceConfigStore.get(context, id, WidgetInstanceCoverStyle.IMAGE).coverStyle == WidgetInstanceCoverStyle.VINYL
-                    } else {
-                        globalLyricsVinyl
-                    }
-                    if (isVinyl) {
-                        val options = manager.getAppWidgetOptions(id)
-                        manager.updateAppWidget(id, buildLyricsRemoteViews(context, id, state, options, rotationDeg))
-                    }
-                }
-            }
-            runCatching {
-                val controlIds = manager.getAppWidgetIds(ComponentName(context, PlaybackControlWidgetProvider::class.java))
-                for (id in controlIds) {
-                    if (WidgetInstanceConfigStore.hasSaved(context, id)) {
-                        val cfg = WidgetInstanceConfigStore.get(context, id, WidgetInstanceCoverStyle.IMAGE)
+                        val tier = resolveWidgetTier(kind, options)
+                        val (cfg, _) = resolveInstanceConfig(context, id, state, fallbackCover, kind, tier)
                         if (cfg.coverStyle == WidgetInstanceCoverStyle.VINYL) {
-                            val options = manager.getAppWidgetOptions(id)
-                            manager.updateAppWidget(id, buildPlaybackControlRemoteViews(context, id, state, options, rotationDeg))
+                            val views = buildWidgetRemoteViews(
+                                context = context,
+                                appWidgetId = id,
+                                state = state,
+                                options = options,
+                                defaultCoverStyle = fallbackCover,
+                                widgetKind = kind,
+                                vinylRotationDeg = rotationDeg
+                            )
+                            manager.updateAppWidget(id, views)
                         }
                     }
                 }
@@ -230,68 +348,58 @@ open class LyricsAppWidgetProvider : AppWidgetProvider() {
             return runCatching { manager.requestPinAppWidget(provider, null, null) }.getOrDefault(false)
         }
 
-        private fun mapGlobalThemeToInstance(theme: WidgetThemeStyle): WidgetInstanceThemeColor = when (theme) {
-            WidgetThemeStyle.WARM_LIGHT -> WidgetInstanceThemeColor.LIGHT
-            WidgetThemeStyle.DARK_GLASS -> WidgetInstanceThemeColor.DARK
-            WidgetThemeStyle.NEON_STAGE -> WidgetInstanceThemeColor.PINK_YELLOW
-            else -> WidgetInstanceThemeColor.COVER
+        private fun formatDurationMs(ms: Long): String {
+            val totalSec = (ms.coerceAtLeast(0L) / 1000L).toInt()
+            val mins = totalSec / 60
+            val secs = totalSec % 60
+            return "%d:%02d".format(mins, secs)
         }
 
-        internal fun buildLyricsRemoteViews(
+        internal fun buildWidgetRemoteViews(
             context: Context,
             appWidgetId: Int,
             state: LyricsPlaybackState,
             options: Bundle?,
+            defaultCoverStyle: WidgetInstanceCoverStyle = WidgetInstanceCoverStyle.VINYL,
+            widgetKind: WidgetKind = WidgetKind.VINYL_LYRICS,
             vinylRotationDeg: Float? = null
         ): RemoteViews {
-            val views = RemoteViews(context.packageName, R.layout.widget_lyrics)
+            val defaultW = if (widgetKind == WidgetKind.LARGE_STAGE) 280 else 280
+            val defaultH = when (widgetKind) {
+                WidgetKind.PURE_LYRICS -> 64
+                WidgetKind.LARGE_STAGE -> 260
+                else -> 130
+            }
+            val minWidthDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, defaultW)
+                ?.takeIf { it > 0 } ?: defaultW
+            val minHeightDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, defaultH)
+                ?.takeIf { it > 0 } ?: defaultH
+
+            val tier = resolveWidgetTier(widgetKind, options)
+
+            val usePlaybackLayout = (widgetKind == WidgetKind.PLAYBACK_STATUS && tier != WidgetSizeTier.BAR_2X1 && tier != WidgetSizeTier.BAR_4X1)
+            val layoutId = if (usePlaybackLayout) R.layout.widget_tier_playback else tier.layoutResId
+            val views = RemoteViews(context.packageName, layoutId)
+
             val prefs = state.preferences
-            val hasSaved = WidgetInstanceConfigStore.hasSaved(context, appWidgetId)
-            val defaultCoverStyle = if (prefs.widgetLayoutPreset == WidgetLayoutPreset.VINYL_DISC) {
-                WidgetInstanceCoverStyle.VINYL
-            } else {
-                WidgetInstanceCoverStyle.IMAGE
-            }
-            val cfg = if (hasSaved) {
-                WidgetInstanceConfigStore.get(context, appWidgetId, defaultCoverStyle)
-            } else {
-                WidgetInstanceConfig(
-                    showLyrics = true,
-                    showRefreshButton = true,
-                    showTranslation = prefs.widgetShowTranslation,
-                    themeColor = mapGlobalThemeToInstance(prefs.widgetTheme),
-                    coverStyle = defaultCoverStyle
+            val (cfg, hasSaved) = resolveInstanceConfig(context, appWidgetId, state, defaultCoverStyle, widgetKind, tier)
+            val useTransparent = !hasSaved && (
+                prefs.widgetLayoutPreset == WidgetLayoutPreset.MINIMAL_TRANSPARENT ||
+                    prefs.widgetTheme == WidgetThemeStyle.TRANSPARENT
                 )
-            }
 
-            val minWidthDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 260)
-                ?.takeIf { it > 0 } ?: 260
-            val minHeightDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 130)
-                ?.takeIf { it > 0 } ?: 130
-
-            val isCompactBar = minHeightDp < 88 // 2x1 or 4x1
-            val isMediumCard = minHeightDp in 88..179 // 2x2 or 4x2
-            val isTallStage = minHeightDp >= 180 // 4x4
-            val isNarrow = minWidthDp < 180 // 2x1 or 2x2
-            val is2x1 = isNarrow && isCompactBar
-
-            val density = context.resources.displayMetrics.density
-            val hPadPx = ((if (isNarrow) 8f else if (isTallStage) 18f else 13f) * density).toInt()
-            val vPadPx = ((if (isCompactBar) 5f else if (isTallStage) 16f else 10f) * density).toInt()
-            views.setViewPadding(R.id.widget_content_container, hPadPx, vPadPx, hPadPx, vPadPx)
-
-            val preset = prefs.widgetLayoutPreset
-            val useTransparent = !hasSaved && (preset == WidgetLayoutPreset.MINIMAL_TRANSPARENT || prefs.widgetTheme == WidgetThemeStyle.TRANSPARENT)
+            // 1. Background using per-instance themeColor, cornerRadiusDp, bgDimOpacity, and cover bitmap
             val bgBitmap = if (useTransparent) {
                 null
             } else {
                 WidgetBackgroundRenderer.renderInstanceBackground(
                     themeColor = cfg.themeColor,
-                    cornerRadiusDp = prefs.widgetCornerRadiusDp,
+                    cornerRadiusDp = cfg.cornerRadiusDp.coerceIn(4f, 34f),
                     widthDp = minWidthDp,
                     heightDp = minHeightDp,
                     coverBitmap = state.coverArtBitmap,
-                    coverVersion = state.coverVersion
+                    coverVersion = state.coverVersion,
+                    bgDimOpacity = cfg.bgDimOpacity
                 )
             }
             if (bgBitmap == null) {
@@ -301,560 +409,372 @@ open class LyricsAppWidgetProvider : AppWidgetProvider() {
                 views.setImageViewBitmap(R.id.widget_bg_image, bgBitmap)
             }
 
-            val showThumb = if (hasSaved) {
-                !is2x1 && (!isNarrow || !cfg.showLyrics)
-            } else {
-                (preset == WidgetLayoutPreset.COVER_CONTROLS || preset == WidgetLayoutPreset.VINYL_DISC) && !isNarrow
-            }
-            val isVinylThumb = cfg.coverStyle == WidgetInstanceCoverStyle.VINYL
-            if (showThumb) {
-                val rotationDeg = vinylRotationDeg ?: if (state.isPlaying) ((state.positionMs / 50L) % 360L).toFloat() else 0f
-                val thumbDp = when {
-                    isCompactBar -> 42f
-                    isTallStage -> 92f
-                    isNarrow -> 48f
-                    else -> 62f
-                }
-                applyAdaptiveThumbSize(views, R.id.widget_cover_or_vinyl, thumbDp)
-                val thumbBmp = WidgetBackgroundRenderer.renderCoverOrVinylThumb(
-                    coverBitmap = state.coverArtBitmap,
-                    isVinyl = isVinylThumb,
-                    sizePx = when {
-                        isCompactBar -> 112
-                        isTallStage -> 224
-                        else -> 168
-                    },
-                    rotationDeg = rotationDeg,
-                    drawTonearm = isVinylThumb
-                )
-                views.setViewVisibility(R.id.widget_cover_or_vinyl, View.VISIBLE)
-                views.setImageViewBitmap(R.id.widget_cover_or_vinyl, thumbBmp)
-            } else {
-                views.setViewVisibility(R.id.widget_cover_or_vinyl, View.GONE)
-            }
-
-            val isLightSurface = !useTransparent && cfg.themeColor == WidgetInstanceThemeColor.LIGHT
+            // 2. Palette & text colors
+            val isLight = !useTransparent && cfg.themeColor == WidgetInstanceThemeColor.LIGHT
             val isPinkYellow = !useTransparent && cfg.themeColor == WidgetInstanceThemeColor.PINK_YELLOW
-            val titleColor = if (isLightSurface) Color.parseColor("#18181B") else Color.parseColor("#FFFDF5")
-            val artistColor = if (isLightSurface) Color.parseColor("#5A5D6A") else Color.parseColor("#DCFFFFFF")
-            val contextColor = if (isLightSurface) Color.parseColor("#8818181B") else Color.parseColor("#A8FFFFFF")
-            val translationColor = if (isLightSurface) Color.parseColor("#4B4D59") else Color.parseColor("#E6FFFFFF")
-            val lyricColor = when {
-                isLightSurface -> Color.parseColor("#18181B")
+            val headerColor = if (isLight) Color.parseColor("#474954") else Color.parseColor("#DCFFFFFF")
+            val subColor = if (isLight) Color.parseColor("#636674") else Color.parseColor("#C2FFFFFF")
+            val contextLineColor = if (isLight) Color.parseColor("#7818181B") else Color.parseColor("#9EFFFFFF")
+            val distantLineColor = if (isLight) Color.parseColor("#5218181B") else Color.parseColor("#66FFFFFF")
+            val translationColor = if (isLight) Color.parseColor("#3E404C") else Color.parseColor("#E6FFFFFF")
+            val currentLyricColor = when {
+                isLight -> Color.parseColor("#141418")
                 isPinkYellow -> Color.parseColor("#FFFFFFFF")
-                else -> prefs.widgetAccentColor.colorHex
+                else -> Color.parseColor("#FFFDF5")
             }
-            val controlTint = if (isLightSurface) Color.parseColor("#18181B") else Color.parseColor("#FFFFFFFF")
+            val iconTint = if (isLight) Color.parseColor("#18181B") else Color.parseColor("#FFFDF5")
 
-            views.setTextColor(R.id.widget_track_title, titleColor)
-            views.setTextColor(R.id.widget_track_artist, artistColor)
-            views.setTextColor(R.id.widget_prev_line, contextColor)
-            views.setTextColor(R.id.widget_current_line, lyricColor)
-            views.setTextColor(R.id.widget_translation_line, translationColor)
-            views.setTextColor(R.id.widget_next_line, contextColor)
-            tintLyricsControls(views, controlTint)
-
-            val gravity = if (showThumb && prefs.widgetTextAlign == WidgetTextAlign.CENTER) {
-                Gravity.START
+            // 3. Artwork: vinyl turntable or rounded square cover (with per-instance vinylSizeDp)
+            val isVinyl = cfg.coverStyle == WidgetInstanceCoverStyle.VINYL
+            val rotationDeg = vinylRotationDeg ?: if (state.isPlaying) {
+                ((state.positionMs / 50L) % 360L).toFloat()
             } else {
-                when (prefs.widgetTextAlign) {
-                    WidgetTextAlign.LEFT -> Gravity.START
-                    WidgetTextAlign.CENTER -> Gravity.CENTER_HORIZONTAL
-                    WidgetTextAlign.RIGHT -> Gravity.END
-                }
+                0f
             }
-            views.setInt(R.id.widget_track_title, "setGravity", gravity)
-            views.setInt(R.id.widget_track_artist, "setGravity", gravity)
-            views.setInt(R.id.widget_prev_line, "setGravity", gravity)
-            views.setInt(R.id.widget_current_line, "setGravity", gravity)
-            views.setInt(R.id.widget_translation_line, "setGravity", gravity)
-            views.setInt(R.id.widget_next_line, "setGravity", gravity)
-
-            val showHeader = when {
-                isCompactBar -> false
-                !hasSaved && (preset == WidgetLayoutPreset.SINGLE_LINE || preset == WidgetLayoutPreset.MINIMAL_TRANSPARENT) -> false
-                else -> prefs.widgetShowHeader || hasSaved
+            val artSizePx = when {
+                usePlaybackLayout -> 180
+                tier == WidgetSizeTier.BAR_2X1 -> 96
+                tier == WidgetSizeTier.BAR_4X1 -> 112
+                tier == WidgetSizeTier.SQUARE_2X2 -> 128
+                tier == WidgetSizeTier.STANDARD_4X2 -> (cfg.vinylSizeDp * 2.2f).toInt().coerceIn(140, 260)
+                else -> 136
             }
-            val showControls = when {
-                isCompactBar -> false
-                !hasSaved && (preset == WidgetLayoutPreset.SINGLE_LINE || preset == WidgetLayoutPreset.MINIMAL_TRANSPARENT) -> false
-                else -> prefs.widgetShowControls
+            val artDp = when {
+                usePlaybackLayout -> minOf(78f, cfg.vinylSizeDp.coerceIn(64f, 88f))
+                tier == WidgetSizeTier.BAR_2X1 -> 34f
+                tier == WidgetSizeTier.BAR_4X1 -> 42f
+                tier == WidgetSizeTier.SQUARE_2X2 -> 42f
+                tier == WidgetSizeTier.STANDARD_4X2 -> minOf(cfg.vinylSizeDp, (minHeightDp - 14f).coerceIn(64f, 126f))
+                else -> minOf(56f, (cfg.vinylSizeDp * 0.52f).coerceIn(44f, 64f))
             }
+            val artBitmap = WidgetBackgroundRenderer.renderCoverOrVinylThumb(
+                coverBitmap = state.coverArtBitmap,
+                isVinyl = isVinyl,
+                sizePx = artSizePx,
+                rotationDeg = rotationDeg,
+                drawTonearm = isVinyl && tier != WidgetSizeTier.BAR_2X1
+            )
 
-            views.setViewVisibility(R.id.widget_header_row, if (showHeader) View.VISIBLE else View.GONE)
-            views.setViewVisibility(R.id.widget_btn_refresh, if (cfg.showRefreshButton && !isNarrow) View.VISIBLE else View.GONE)
-            views.setViewVisibility(R.id.widget_btn_settings, if (!is2x1) View.VISIBLE else View.GONE)
-            views.setViewVisibility(R.id.widget_btn_pip, if (!isNarrow) View.VISIBLE else View.GONE)
-            views.setViewVisibility(R.id.widget_controls_row, if (showControls) View.VISIBLE else View.GONE)
-            views.setViewVisibility(R.id.widget_btn_prev, if (isNarrow && minWidthDp < 145) View.GONE else View.VISIBLE)
-            views.setViewVisibility(R.id.widget_btn_next, if (isNarrow && minWidthDp < 145) View.GONE else View.VISIBLE)
-
-            views.setTextViewText(R.id.widget_track_title, state.displayTitle)
-            views.setTextViewText(R.id.widget_track_artist, state.displayArtist)
-
-            if (!cfg.showLyrics) {
-                views.setViewVisibility(R.id.widget_prev_line, View.GONE)
-                views.setViewVisibility(R.id.widget_translation_line, View.GONE)
-                views.setViewVisibility(R.id.widget_next_line, View.GONE)
-                if (isCompactBar) {
-                    // On 2x1 / 4x1 without header, show title in main slot when lyrics are toggled off
-                    views.setViewVisibility(R.id.widget_current_line, View.VISIBLE)
-                    views.setTextViewText(R.id.widget_current_line, state.displayTitle)
-                    views.setTextViewTextSize(R.id.widget_current_line, TypedValue.COMPLEX_UNIT_SP, 15f)
-                    views.setInt(R.id.widget_current_line, "setMaxLines", 1)
-                } else {
-                    views.setViewVisibility(R.id.widget_current_line, View.GONE)
-                }
+            // Artwork LEFT/RIGHT switching supported across ALL 5 widget layouts
+            val placeLeft = cfg.artworkPosition == WidgetArtworkPosition.LEFT
+            if (placeLeft) {
+                applyAdaptiveSize(views, R.id.widget_artwork_left, artDp)
+                views.setImageViewBitmap(R.id.widget_artwork_left, artBitmap)
+                views.setViewVisibility(R.id.widget_artwork_left, View.VISIBLE)
+                views.setViewVisibility(R.id.widget_artwork, View.GONE)
             } else {
-                val showPrev = prefs.widgetShowContextLines && isTallStage && preset != WidgetLayoutPreset.SINGLE_LINE
-                val allowSecondLine = prefs.widgetShowSecondLine && preset != WidgetLayoutPreset.SINGLE_LINE
-                val allowTranslation = cfg.showTranslation && preset != WidgetLayoutPreset.SINGLE_LINE
+                applyAdaptiveSize(views, R.id.widget_artwork, artDp)
+                views.setImageViewBitmap(R.id.widget_artwork, artBitmap)
+                views.setViewVisibility(R.id.widget_artwork, View.VISIBLE)
+                views.setViewVisibility(R.id.widget_artwork_left, View.GONE)
+            }
 
-                val prev = if (showPrev) state.displayPreviousLine else null
-                if (prev.isNullOrBlank()) {
-                    views.setViewVisibility(R.id.widget_prev_line, View.GONE)
-                } else {
-                    views.setViewVisibility(R.id.widget_prev_line, View.VISIBLE)
-                    views.setTextViewText(R.id.widget_prev_line, prev)
-                    views.setTextViewTextSize(R.id.widget_prev_line, TypedValue.COMPLEX_UNIT_SP, if (isTallStage) 14f else 12f)
-                }
+            // 4. Shared text values respecting per-instance secondLineMode & showTranslation
+            val title = state.displayTitle.trim().ifBlank { context.getString(R.string.app_name) }
+            val artist = state.displayArtist.trim()
+            val trackHeader = if (artist.isNotBlank() && artist != "選擇歌曲或連結播放器") {
+                "$title - $artist"
+            } else {
+                title
+            }
+            val currentLyric = when {
+                cfg.showLyrics -> state.displayCurrentLine
+                cfg.showTitle -> title
+                else -> ""
+            }
+            val rawTranslation = if (cfg.showLyrics && cfg.showTranslation) {
+                state.displayCurrentTranslation?.takeIf { it.isNotBlank() }
+            } else null
+            val rawNextLine = if (cfg.showLyrics && !state.isCurrentInstrumental) {
+                state.displayNextLine?.takeIf { it.isNotBlank() && it != "♪" }
+            } else null
+            val prevLine = if (cfg.showLyrics) {
+                state.displayPreviousLine?.takeIf { it.isNotBlank() && it != "♪" }
+            } else null
+            val nextLine2 = if (cfg.showLyrics && !state.isCurrentInstrumental) {
+                state.document?.lines?.getOrNull(state.currentLineIndex + 2)
+                    ?.text
+                    ?.takeIf { it.isNotBlank() && it != "♪" }
+                    ?.let { ChineseConverter.convert(it, prefs.chineseMode) }
+            } else null
 
-                val effectiveMainSize = when {
-                    is2x1 -> prefs.widgetFontSizeSp.coerceIn(13f, 16f)
-                    isCompactBar -> prefs.widgetFontSizeSp.coerceAtMost(19f)
-                    isNarrow -> prefs.widgetFontSizeSp.coerceIn(14f, 18f)
-                    isTallStage -> (prefs.widgetFontSizeSp + 3f).coerceAtMost(28f)
-                    else -> prefs.widgetFontSizeSp
-                }
-                views.setViewVisibility(R.id.widget_current_line, View.VISIBLE)
-                views.setTextViewText(R.id.widget_current_line, state.displayCurrentLine)
-                views.setTextViewTextSize(R.id.widget_current_line, TypedValue.COMPLEX_UNIT_SP, effectiveMainSize)
-                views.setInt(
-                    R.id.widget_current_line,
-                    "setMaxLines",
-                    when {
-                        is2x1 || preset == WidgetLayoutPreset.SINGLE_LINE -> 1
-                        isTallStage -> 3
-                        else -> 2
-                    }
+            val resolvedTranslation = when (cfg.secondLineMode) {
+                WidgetSecondLineMode.NONE -> null
+                WidgetSecondLineMode.TRANSLATION -> rawTranslation
+                WidgetSecondLineMode.NEXT_LINE -> if (cfg.showTranslation) rawTranslation else null
+            }
+            val resolvedNextLine = when (cfg.secondLineMode) {
+                WidgetSecondLineMode.NONE -> null
+                WidgetSecondLineMode.NEXT_LINE -> rawNextLine
+                WidgetSecondLineMode.TRANSLATION -> null
+            }
+
+            val instanceGravity = when (cfg.textAlign) {
+                WidgetTextAlign.RIGHT -> Gravity.END
+                WidgetTextAlign.CENTER -> Gravity.CENTER_HORIZONTAL
+                WidgetTextAlign.LEFT -> Gravity.START
+            }
+
+            // 5. Layout binding
+            if (usePlaybackLayout) {
+                views.setViewVisibility(R.id.widget_track_header, if (cfg.showTitle) View.VISIBLE else View.GONE)
+                views.setViewVisibility(R.id.widget_track_sub, if (cfg.showTitle) View.VISIBLE else View.GONE)
+                views.setViewVisibility(
+                    R.id.widget_header_row,
+                    if (cfg.showTitle || cfg.showRefreshButton) View.VISIBLE else View.GONE
                 )
+                views.setTextViewText(R.id.widget_track_header, title)
+                views.setTextColor(R.id.widget_track_header, currentLyricColor)
+                views.setTextViewText(R.id.widget_track_sub, artist.ifBlank { "詞韻" })
+                views.setTextColor(R.id.widget_track_sub, subColor)
 
-                val translation = state.displayCurrentTranslation?.takeIf { it.isNotBlank() }
-                val showTransLine = allowTranslation &&
-                    translation != null &&
-                    !is2x1 &&
-                    !(isCompactBar && minHeightDp < 62)
-                if (!showTransLine) {
-                    views.setViewVisibility(R.id.widget_translation_line, View.GONE)
-                } else {
-                    views.setViewVisibility(R.id.widget_translation_line, View.VISIBLE)
-                    views.setTextViewText(R.id.widget_translation_line, translation)
-                    views.setTextViewTextSize(R.id.widget_translation_line, TypedValue.COMPLEX_UNIT_SP, if (isTallStage) 14f else 12f)
-                }
+                views.setViewVisibility(R.id.widget_current_line, if (cfg.showLyrics) View.VISIBLE else View.GONE)
+                views.setTextViewText(R.id.widget_current_line, currentLyric)
+                views.setTextColor(R.id.widget_current_line, headerColor)
+                views.setTextViewTextSize(
+                    R.id.widget_current_line,
+                    TypedValue.COMPLEX_UNIT_SP,
+                    cfg.fontSizeSp.coerceIn(12f, 18f)
+                )
+                views.setInt(R.id.widget_current_line, "setGravity", instanceGravity)
 
-                val showNextLine = allowSecondLine &&
-                    !isCompactBar &&
-                    !state.isCurrentInstrumental &&
-                    (isTallStage || !showTransLine || minHeightDp >= 135)
-                val next = if (showNextLine) {
-                    state.displayNextLine?.takeIf { it.isNotBlank() && it != "♪" }
-                } else {
-                    null
-                }
-                if (next.isNullOrBlank() || (isMediumCard && minHeightDp < 120 && showTransLine)) {
-                    views.setViewVisibility(R.id.widget_next_line, View.GONE)
-                } else {
-                    views.setViewVisibility(R.id.widget_next_line, View.VISIBLE)
-                    views.setTextViewText(R.id.widget_next_line, next)
-                    views.setTextViewTextSize(R.id.widget_next_line, TypedValue.COMPLEX_UNIT_SP, if (isTallStage) 14f else 12f)
+                val durationMs = state.document?.durationMs?.takeIf { it > 0L } ?: 0L
+                val posMs = state.effectivePositionMs.coerceAtLeast(0L)
+                val progress = if (durationMs > 0L) ((posMs * 1000L) / durationMs).toInt().coerceIn(0, 1000) else 0
+                views.setProgressBar(R.id.widget_progress_bar, 1000, progress, false)
+                views.setTextViewText(R.id.widget_time_elapsed, formatDurationMs(posMs))
+                views.setTextViewText(R.id.widget_time_total, formatDurationMs(durationMs))
+                views.setTextColor(R.id.widget_time_elapsed, subColor)
+                views.setTextColor(R.id.widget_time_total, subColor)
+
+                views.setViewVisibility(R.id.widget_btn_refresh, if (cfg.showRefreshButton) View.VISIBLE else View.GONE)
+                views.setViewVisibility(R.id.widget_controls_row, if (cfg.showPlaybackControls) View.VISIBLE else View.GONE)
+            } else {
+                when (tier) {
+                    WidgetSizeTier.BAR_2X1, WidgetSizeTier.BAR_4X1 -> {
+                        val is2x1 = tier == WidgetSizeTier.BAR_2X1
+                        views.setTextViewText(R.id.widget_current_line, currentLyric)
+                        views.setTextColor(R.id.widget_current_line, currentLyricColor)
+                        views.setTextViewTextSize(
+                            R.id.widget_current_line,
+                            TypedValue.COMPLEX_UNIT_SP,
+                            if (is2x1) cfg.fontSizeSp.coerceIn(12.5f, 16f) else cfg.fontSizeSp.coerceIn(13f, 20f)
+                        )
+                        views.setInt(R.id.widget_current_line, "setGravity", instanceGravity)
+                        val secondary = if (!is2x1) {
+                            resolvedTranslation ?: resolvedNextLine ?: if (!cfg.showLyrics) artist.takeIf { it.isNotBlank() } else null
+                        } else null
+                        if (!secondary.isNullOrBlank()) {
+                            views.setViewVisibility(R.id.widget_secondary_line, View.VISIBLE)
+                            views.setTextViewText(R.id.widget_secondary_line, secondary)
+                            views.setTextColor(R.id.widget_secondary_line, translationColor)
+                            views.setInt(R.id.widget_secondary_line, "setGravity", instanceGravity)
+                        } else {
+                            views.setViewVisibility(R.id.widget_secondary_line, View.GONE)
+                        }
+                        val showTransport = cfg.showPlaybackControls
+                        val showRefresh = !is2x1 && cfg.showRefreshButton
+                        views.setViewVisibility(R.id.widget_btn_prev, if (showTransport && !is2x1) View.VISIBLE else View.GONE)
+                        views.setViewVisibility(R.id.widget_btn_play_pause, if (showTransport) View.VISIBLE else View.GONE)
+                        views.setViewVisibility(R.id.widget_btn_next, if (showTransport && !is2x1) View.VISIBLE else View.GONE)
+                        views.setViewVisibility(R.id.widget_btn_refresh, if (showRefresh) View.VISIBLE else View.GONE)
+                        views.setViewVisibility(
+                            R.id.widget_controls_row,
+                            if (showTransport || showRefresh) View.VISIBLE else View.GONE
+                        )
+                    }
+
+                    WidgetSizeTier.SQUARE_2X2 -> {
+                        views.setViewVisibility(R.id.widget_header_row, View.VISIBLE)
+                        views.setViewVisibility(R.id.widget_track_header, if (cfg.showTitle) View.VISIBLE else View.GONE)
+                        views.setTextViewText(R.id.widget_track_header, trackHeader)
+                        views.setTextColor(R.id.widget_track_header, headerColor)
+
+                        views.setViewVisibility(
+                            R.id.widget_current_line,
+                            if (cfg.showLyrics || cfg.showTitle) View.VISIBLE else View.GONE
+                        )
+                        views.setTextViewText(R.id.widget_current_line, currentLyric)
+                        views.setTextColor(R.id.widget_current_line, currentLyricColor)
+                        views.setTextViewTextSize(
+                            R.id.widget_current_line,
+                            TypedValue.COMPLEX_UNIT_SP,
+                            cfg.fontSizeSp.coerceIn(13f, 19f)
+                        )
+                        views.setInt(R.id.widget_current_line, "setGravity", instanceGravity)
+                        val secondary = resolvedTranslation ?: resolvedNextLine
+                        if (!secondary.isNullOrBlank()) {
+                            views.setViewVisibility(R.id.widget_secondary_line, View.VISIBLE)
+                            views.setTextViewText(R.id.widget_secondary_line, secondary)
+                            views.setTextColor(
+                                R.id.widget_secondary_line,
+                                if (resolvedTranslation != null) translationColor else contextLineColor
+                            )
+                            views.setInt(R.id.widget_secondary_line, "setGravity", instanceGravity)
+                        } else {
+                            views.setViewVisibility(R.id.widget_secondary_line, View.GONE)
+                        }
+
+                        views.setViewVisibility(R.id.widget_btn_refresh, if (cfg.showRefreshButton) View.VISIBLE else View.GONE)
+                        views.setViewVisibility(R.id.widget_controls_row, if (cfg.showPlaybackControls) View.VISIBLE else View.GONE)
+                    }
+
+                    WidgetSizeTier.STANDARD_4X2 -> {
+                        views.setViewVisibility(
+                            R.id.widget_header_row,
+                            if (cfg.showTitle || cfg.showRefreshButton) View.VISIBLE else View.GONE
+                        )
+                        views.setViewVisibility(R.id.widget_track_header, if (cfg.showTitle) View.VISIBLE else View.GONE)
+                        views.setTextViewText(R.id.widget_track_header, trackHeader)
+                        views.setTextColor(R.id.widget_track_header, headerColor)
+
+                        views.setViewVisibility(
+                            R.id.widget_current_line,
+                            if (cfg.showLyrics || cfg.showTitle) View.VISIBLE else View.GONE
+                        )
+                        views.setTextViewText(R.id.widget_current_line, currentLyric)
+                        views.setTextColor(R.id.widget_current_line, currentLyricColor)
+                        views.setTextViewTextSize(
+                            R.id.widget_current_line,
+                            TypedValue.COMPLEX_UNIT_SP,
+                            cfg.fontSizeSp.coerceIn(13f, 24f)
+                        )
+                        views.setInt(R.id.widget_current_line, "setGravity", instanceGravity)
+
+                        if (!resolvedTranslation.isNullOrBlank()) {
+                            views.setViewVisibility(R.id.widget_translation_line, View.VISIBLE)
+                            views.setTextViewText(R.id.widget_translation_line, resolvedTranslation)
+                            views.setTextColor(R.id.widget_translation_line, translationColor)
+                            views.setInt(R.id.widget_translation_line, "setGravity", instanceGravity)
+                        } else {
+                            views.setViewVisibility(R.id.widget_translation_line, View.GONE)
+                        }
+
+                        val showNext = !resolvedNextLine.isNullOrBlank() && (resolvedTranslation == null || minHeightDp >= 145)
+                        if (showNext && resolvedNextLine != null) {
+                            views.setViewVisibility(R.id.widget_next_line, View.VISIBLE)
+                            views.setTextViewText(R.id.widget_next_line, resolvedNextLine)
+                            views.setTextColor(R.id.widget_next_line, contextLineColor)
+                            views.setInt(R.id.widget_next_line, "setGravity", instanceGravity)
+                        } else {
+                            views.setViewVisibility(R.id.widget_next_line, View.GONE)
+                        }
+
+                        views.setViewVisibility(R.id.widget_btn_refresh, if (cfg.showRefreshButton) View.VISIBLE else View.GONE)
+                        views.setViewVisibility(R.id.widget_controls_row, if (cfg.showPlaybackControls) View.VISIBLE else View.GONE)
+                    }
+
+                    WidgetSizeTier.STAGE_4X4 -> {
+                        views.setViewVisibility(R.id.widget_header_row, if (cfg.showTitle) View.VISIBLE else View.GONE)
+                        views.setTextViewText(R.id.widget_track_header, title)
+                        views.setTextColor(R.id.widget_track_header, currentLyricColor)
+                        views.setTextViewText(R.id.widget_track_sub, artist.ifBlank { "詞韻" })
+                        views.setTextColor(R.id.widget_track_sub, subColor)
+
+                        if (!prevLine.isNullOrBlank()) {
+                            views.setViewVisibility(R.id.widget_prev_line, View.VISIBLE)
+                            views.setTextViewText(R.id.widget_prev_line, prevLine)
+                            views.setTextColor(R.id.widget_prev_line, contextLineColor)
+                            views.setInt(R.id.widget_prev_line, "setGravity", instanceGravity)
+                        } else {
+                            views.setViewVisibility(R.id.widget_prev_line, View.GONE)
+                        }
+
+                        views.setTextViewText(R.id.widget_current_line, currentLyric)
+                        views.setTextColor(R.id.widget_current_line, currentLyricColor)
+                        views.setTextViewTextSize(
+                            R.id.widget_current_line,
+                            TypedValue.COMPLEX_UNIT_SP,
+                            (cfg.fontSizeSp + 3f).coerceIn(16f, 27f)
+                        )
+                        views.setInt(R.id.widget_current_line, "setGravity", instanceGravity)
+
+                        if (!resolvedTranslation.isNullOrBlank()) {
+                            views.setViewVisibility(R.id.widget_translation_line, View.VISIBLE)
+                            views.setTextViewText(R.id.widget_translation_line, resolvedTranslation)
+                            views.setTextColor(R.id.widget_translation_line, translationColor)
+                            views.setInt(R.id.widget_translation_line, "setGravity", instanceGravity)
+                        } else {
+                            views.setViewVisibility(R.id.widget_translation_line, View.GONE)
+                        }
+
+                        if (!resolvedNextLine.isNullOrBlank()) {
+                            views.setViewVisibility(R.id.widget_next_line, View.VISIBLE)
+                            views.setTextViewText(R.id.widget_next_line, resolvedNextLine)
+                            views.setTextColor(R.id.widget_next_line, contextLineColor)
+                            views.setInt(R.id.widget_next_line, "setGravity", instanceGravity)
+                        } else {
+                            views.setViewVisibility(R.id.widget_next_line, View.GONE)
+                        }
+
+                        if (!nextLine2.isNullOrBlank() && minHeightDp >= 220 && cfg.secondLineMode != WidgetSecondLineMode.NONE) {
+                            views.setViewVisibility(R.id.widget_next_line_2, View.VISIBLE)
+                            views.setTextViewText(R.id.widget_next_line_2, nextLine2)
+                            views.setTextColor(R.id.widget_next_line_2, distantLineColor)
+                            views.setInt(R.id.widget_next_line_2, "setGravity", instanceGravity)
+                        } else {
+                            views.setViewVisibility(R.id.widget_next_line_2, View.GONE)
+                        }
+
+                        val showTransport = cfg.showPlaybackControls
+                        val showRefresh = cfg.showRefreshButton
+                        views.setViewVisibility(R.id.widget_btn_prev, if (showTransport) View.VISIBLE else View.GONE)
+                        views.setViewVisibility(R.id.widget_btn_play_pause, if (showTransport) View.VISIBLE else View.GONE)
+                        views.setViewVisibility(R.id.widget_btn_next, if (showTransport) View.VISIBLE else View.GONE)
+                        views.setViewVisibility(R.id.widget_btn_refresh, if (showRefresh) View.VISIBLE else View.GONE)
+                        views.setViewVisibility(
+                            R.id.widget_controls_row,
+                            if (showTransport || showRefresh) View.VISIBLE else View.GONE
+                        )
+                    }
                 }
             }
 
+            // 6. Common transport icons, tints & click actions
             views.setImageViewResource(
                 R.id.widget_btn_play_pause,
                 if (state.isPlaying) R.drawable.ic_pause else R.drawable.ic_play
             )
+            views.setInt(R.id.widget_btn_prev, "setColorFilter", iconTint)
+            views.setInt(R.id.widget_btn_play_pause, "setColorFilter", iconTint)
+            views.setInt(R.id.widget_btn_next, "setColorFilter", iconTint)
+            views.setInt(R.id.widget_btn_refresh, "setColorFilter", iconTint)
 
-            val openAppPending = openAppPendingIntent(context, 300 + appWidgetId)
-            views.setOnClickPendingIntent(R.id.widget_root, openAppPending)
-            views.setOnClickPendingIntent(R.id.widget_header_container, openAppPending)
-            views.setOnClickPendingIntent(R.id.widget_lyrics_area, openAppPending)
-            views.setOnClickPendingIntent(
-                R.id.widget_btn_settings,
-                openWidgetConfigPendingIntent(context, appWidgetId)
-            )
-            views.setOnClickPendingIntent(
-                R.id.widget_btn_refresh,
-                controlBroadcast(context, 4500 + appWidgetId, LiveLyricsControlReceiver.ACTION_REFRESH_LYRICS)
-            )
-
-            val openPipIntent = Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                putExtra(MainActivity.EXTRA_ENTER_PIP, true)
-            }
-            val openPipPending = PendingIntent.getActivity(
-                context,
-                301,
-                openPipIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            views.setOnClickPendingIntent(R.id.widget_btn_pip, openPipPending)
-
-            bindTransportControls(context, views, 302)
-            return views
-        }
-
-        internal fun buildVinylRemoteViews(
-            context: Context,
-            appWidgetId: Int,
-            state: LyricsPlaybackState,
-            options: Bundle?,
-            vinylRotationDeg: Float? = null
-        ): RemoteViews {
-            val views = RemoteViews(context.packageName, R.layout.widget_vinyl)
-            val prefs = state.preferences
-            val hasSaved = WidgetInstanceConfigStore.hasSaved(context, appWidgetId)
-            val cfg = if (hasSaved) {
-                WidgetInstanceConfigStore.get(context, appWidgetId, WidgetInstanceCoverStyle.VINYL)
+            val openApp = openAppPendingIntent(context, 300 + appWidgetId)
+            val artworkIntent = if (isVinyl) {
+                controlBroadcast(context, 4100 + appWidgetId, LiveLyricsControlReceiver.ACTION_PLAY_PAUSE)
             } else {
-                WidgetInstanceConfig(
-                    showLyrics = true,
-                    showRefreshButton = true,
-                    showTranslation = prefs.widgetShowTranslation,
-                    themeColor = mapGlobalThemeToInstance(prefs.widgetTheme),
-                    coverStyle = WidgetInstanceCoverStyle.VINYL
-                )
+                openApp
             }
-
-            val minWidthDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 260)
-                ?.takeIf { it > 0 } ?: 260
-            val minHeightDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 130)
-                ?.takeIf { it > 0 } ?: 130
-
-            val isCompactBar = minHeightDp < 88 // 2x1 or 4x1
-            val isTallStage = minHeightDp >= 180 // 4x4
-            val isNarrow = minWidthDp < 180 // 2x1 or 2x2
-            val is2x1 = isNarrow && isCompactBar
-
-            val density = context.resources.displayMetrics.density
-            val padPx = ((if (isCompactBar) 7f else if (isNarrow) 10f else if (isTallStage) 18f else 14f) * density).toInt()
-            views.setViewPadding(R.id.widget_vinyl_container, padPx, padPx, padPx, padPx)
-
-            val bgBitmap = WidgetBackgroundRenderer.renderInstanceBackground(
-                themeColor = cfg.themeColor,
-                cornerRadiusDp = prefs.widgetCornerRadiusDp,
-                widthDp = minWidthDp,
-                heightDp = minHeightDp,
-                coverBitmap = state.coverArtBitmap,
-                coverVersion = state.coverVersion
-            )
-            views.setViewVisibility(R.id.widget_bg_image, View.VISIBLE)
-            views.setImageViewBitmap(R.id.widget_bg_image, bgBitmap)
-
-            // Studio-grade rotating circular vinyl disc (or crisp rounded square cover if configured)
-            val isVinylStyle = cfg.coverStyle == WidgetInstanceCoverStyle.VINYL
-            val rotationDeg = vinylRotationDeg ?: if (state.isPlaying) ((state.positionMs / 50L) % 360L).toFloat() else 0f
-            val discDp = when {
-                is2x1 -> 42f
-                isCompactBar -> 50f
-                isNarrow -> 62f
-                isTallStage -> 132f
-                else -> 98f
-            }
-            applyAdaptiveThumbSize(views, R.id.widget_vinyl_disc, discDp)
-            val discPx = when {
-                isCompactBar -> 124
-                isNarrow -> 156
-                isTallStage -> 256
-                else -> 216
-            }
-            val discBmp = WidgetBackgroundRenderer.renderCoverOrVinylThumb(
-                coverBitmap = state.coverArtBitmap,
-                isVinyl = isVinylStyle,
-                sizePx = discPx,
-                rotationDeg = rotationDeg,
-                drawTonearm = isVinylStyle
-            )
-            views.setViewVisibility(R.id.widget_vinyl_disc, if (is2x1 && minWidthDp < 130) View.GONE else View.VISIBLE)
-            views.setImageViewBitmap(R.id.widget_vinyl_disc, discBmp)
-
-            val isLight = cfg.themeColor == WidgetInstanceThemeColor.LIGHT
-            val isPinkYellow = cfg.themeColor == WidgetInstanceThemeColor.PINK_YELLOW
-            val primaryColor = when {
-                isLight -> Color.parseColor("#18181B")
-                isPinkYellow -> Color.parseColor("#FFFFFFFF")
-                else -> prefs.widgetAccentColor.colorHex
-            }
-            val titleColor = if (isLight) Color.parseColor("#18181B") else Color.parseColor("#FFFDF5")
-            val subColor = if (isLight) Color.parseColor("#5A5D6A") else Color.parseColor("#D4FFFFFF")
-            val prevColor = if (isLight) Color.parseColor("#8818181B") else Color.parseColor("#99FFFFFF")
-            val tint = if (isLight) Color.parseColor("#18181B") else Color.parseColor("#FFFFFFFF")
-
-            views.setTextViewText(R.id.widget_track_title, state.displayTitle)
-            views.setTextViewText(R.id.widget_track_artist, state.displayArtist)
-            views.setTextColor(R.id.widget_track_title, titleColor)
-            views.setTextColor(R.id.widget_track_artist, subColor)
-            views.setTextColor(R.id.widget_prev_line, prevColor)
-            views.setTextColor(R.id.widget_current_line, primaryColor)
-            views.setTextColor(R.id.widget_translation_line, subColor)
-            views.setTextColor(R.id.widget_next_line, prevColor)
-
-            views.setViewVisibility(R.id.widget_header_row, if (isCompactBar) View.GONE else View.VISIBLE)
-            views.setViewVisibility(R.id.widget_btn_refresh, if (cfg.showRefreshButton && !isNarrow) View.VISIBLE else View.GONE)
-            views.setViewVisibility(R.id.widget_btn_settings, if (!is2x1) View.VISIBLE else View.GONE)
-
-            if (!cfg.showLyrics) {
-                views.setViewVisibility(R.id.widget_prev_line, View.GONE)
-                views.setViewVisibility(R.id.widget_translation_line, View.GONE)
-                views.setViewVisibility(R.id.widget_next_line, View.GONE)
-                if (isCompactBar) {
-                    views.setViewVisibility(R.id.widget_current_line, View.VISIBLE)
-                    views.setTextViewText(R.id.widget_current_line, state.displayTitle)
-                    views.setTextViewTextSize(R.id.widget_current_line, TypedValue.COMPLEX_UNIT_SP, 14f)
-                    views.setInt(R.id.widget_current_line, "setMaxLines", 1)
-                } else {
-                    views.setViewVisibility(R.id.widget_current_line, View.GONE)
-                }
-            } else {
-                val prev = if (isTallStage) state.displayPreviousLine else null
-                if (prev.isNullOrBlank()) {
-                    views.setViewVisibility(R.id.widget_prev_line, View.GONE)
-                } else {
-                    views.setViewVisibility(R.id.widget_prev_line, View.VISIBLE)
-                    views.setTextViewText(R.id.widget_prev_line, prev)
-                }
-
-                views.setViewVisibility(R.id.widget_current_line, View.VISIBLE)
-                views.setTextViewText(R.id.widget_current_line, state.displayCurrentLine)
-                val mainSp = when {
-                    is2x1 -> 13.5f
-                    isCompactBar -> 15.5f
-                    isNarrow -> 14.5f
-                    isTallStage -> (prefs.widgetFontSizeSp + 2f).coerceIn(17f, 24f)
-                    else -> prefs.widgetFontSizeSp.coerceIn(14f, 20f)
-                }
-                views.setTextViewTextSize(R.id.widget_current_line, TypedValue.COMPLEX_UNIT_SP, mainSp)
-                views.setInt(R.id.widget_current_line, "setMaxLines", if (isCompactBar) 1 else if (isTallStage) 3 else 2)
-
-                val trans = state.displayCurrentTranslation?.takeIf { it.isNotBlank() }
-                val showTrans = cfg.showTranslation && trans != null && !is2x1 && !(isCompactBar && minHeightDp < 64)
-                if (showTrans) {
-                    views.setViewVisibility(R.id.widget_translation_line, View.VISIBLE)
-                    views.setTextViewText(R.id.widget_translation_line, trans)
-                } else {
-                    views.setViewVisibility(R.id.widget_translation_line, View.GONE)
-                }
-
-                val nextLine = if (!isCompactBar && (isTallStage || (!showTrans && prefs.widgetShowSecondLine))) {
-                    state.displayNextLine?.takeIf { it.isNotBlank() && it != "♪" }
-                } else {
-                    null
-                }
-                if (nextLine.isNullOrBlank()) {
-                    views.setViewVisibility(R.id.widget_next_line, View.GONE)
-                } else {
-                    views.setViewVisibility(R.id.widget_next_line, View.VISIBLE)
-                    views.setTextViewText(R.id.widget_next_line, nextLine)
-                }
-            }
-
-            views.setViewVisibility(R.id.widget_controls_row, if (prefs.widgetShowControls && !isCompactBar) View.VISIBLE else View.GONE)
-            views.setViewVisibility(R.id.widget_btn_prev, if (isNarrow && minWidthDp < 155) View.GONE else View.VISIBLE)
-            views.setViewVisibility(R.id.widget_btn_next, if (isNarrow && minWidthDp < 155) View.GONE else View.VISIBLE)
-            views.setImageViewResource(R.id.widget_btn_play_pause, if (state.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
-            views.setInt(R.id.widget_btn_prev, "setColorFilter", tint)
-            views.setInt(R.id.widget_btn_play_pause, "setColorFilter", tint)
-            views.setInt(R.id.widget_btn_next, "setColorFilter", tint)
-            views.setInt(R.id.widget_btn_refresh, "setColorFilter", tint)
-            views.setInt(R.id.widget_btn_settings, "setColorFilter", tint)
-
-            val openApp = openAppPendingIntent(context, 310 + appWidgetId)
-            views.setOnClickPendingIntent(R.id.widget_vinyl_root, openApp)
+            views.setOnClickPendingIntent(R.id.widget_root, openApp)
             views.setOnClickPendingIntent(R.id.widget_lyrics_area, openApp)
-            // Tapping the vinyl disc directly toggles play/pause!
+            views.setOnClickPendingIntent(R.id.widget_artwork, artworkIntent)
+            views.setOnClickPendingIntent(R.id.widget_artwork_left, artworkIntent)
             views.setOnClickPendingIntent(
-                R.id.widget_vinyl_disc,
-                controlBroadcast(context, 311, LiveLyricsControlReceiver.ACTION_PLAY_PAUSE)
-            )
-            views.setOnClickPendingIntent(
-                R.id.widget_btn_settings,
-                openWidgetConfigPendingIntent(context, appWidgetId)
+                R.id.widget_btn_prev,
+                controlBroadcast(context, 4200 + appWidgetId, LiveLyricsControlReceiver.ACTION_PREV_TRACK)
             )
             views.setOnClickPendingIntent(
-                R.id.widget_btn_refresh,
-                controlBroadcast(context, 4500 + appWidgetId, LiveLyricsControlReceiver.ACTION_REFRESH_LYRICS)
+                R.id.widget_btn_play_pause,
+                controlBroadcast(context, 4300 + appWidgetId, LiveLyricsControlReceiver.ACTION_PLAY_PAUSE)
             )
-            bindTransportControls(context, views, 312)
-            return views
-        }
-
-        internal fun buildPlaybackControlRemoteViews(
-            context: Context,
-            appWidgetId: Int,
-            state: LyricsPlaybackState,
-            options: Bundle?,
-            vinylRotationDeg: Float? = null
-        ): RemoteViews {
-            val views = RemoteViews(context.packageName, R.layout.widget_playback_control)
-            val prefs = state.preferences
-            val hasSaved = WidgetInstanceConfigStore.hasSaved(context, appWidgetId)
-            val cfg = if (hasSaved) {
-                WidgetInstanceConfigStore.get(context, appWidgetId, WidgetInstanceCoverStyle.IMAGE)
-            } else {
-                WidgetInstanceConfig(
-                    showLyrics = true,
-                    showRefreshButton = true,
-                    showTranslation = prefs.widgetShowTranslation,
-                    themeColor = mapGlobalThemeToInstance(prefs.widgetTheme),
-                    coverStyle = WidgetInstanceCoverStyle.IMAGE
-                )
-            }
-
-            val minWidthDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 260)
-                ?.takeIf { it > 0 } ?: 260
-            val minHeightDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 130)
-                ?.takeIf { it > 0 } ?: 130
-
-            val isCompactBar = minHeightDp < 88 // 2x1 or 4x1
-            val isTallStage = minHeightDp >= 180 // 4x4
-            val isNarrow = minWidthDp < 180 // 2x1 or 2x2
-            val is2x1 = isNarrow && isCompactBar
-
-            val density = context.resources.displayMetrics.density
-            val padPx = ((if (isCompactBar) 7f else if (isNarrow) 10f else if (isTallStage) 18f else 14f) * density).toInt()
-            views.setViewPadding(R.id.widget_control_container, padPx, padPx, padPx, padPx)
-
-            val bgBitmap = WidgetBackgroundRenderer.renderInstanceBackground(
-                themeColor = cfg.themeColor,
-                cornerRadiusDp = prefs.widgetCornerRadiusDp,
-                widthDp = minWidthDp,
-                heightDp = minHeightDp,
-                coverBitmap = state.coverArtBitmap,
-                coverVersion = state.coverVersion
-            )
-            views.setViewVisibility(R.id.widget_bg_image, View.VISIBLE)
-            views.setImageViewBitmap(R.id.widget_bg_image, bgBitmap)
-
-            val isVinylStyle = cfg.coverStyle == WidgetInstanceCoverStyle.VINYL
-            val rotationDeg = vinylRotationDeg ?: if (state.isPlaying) ((state.positionMs / 50L) % 360L).toFloat() else 0f
-            val coverDp = when {
-                is2x1 -> 40f
-                isCompactBar -> 48f
-                isNarrow -> 54f
-                isTallStage -> 96f
-                else -> 68f
-            }
-            applyAdaptiveThumbSize(views, R.id.widget_cover_art, coverDp)
-            val coverThumb = WidgetBackgroundRenderer.renderCoverOrVinylThumb(
-                coverBitmap = state.coverArtBitmap,
-                isVinyl = isVinylStyle,
-                sizePx = if (isTallStage) 220 else if (isCompactBar) 116 else 172,
-                rotationDeg = rotationDeg,
-                drawTonearm = isVinylStyle
-            )
-            views.setViewVisibility(R.id.widget_cover_art, if (is2x1 && minWidthDp < 135) View.GONE else View.VISIBLE)
-            views.setImageViewBitmap(R.id.widget_cover_art, coverThumb)
-
-            val isLight = cfg.themeColor == WidgetInstanceThemeColor.LIGHT
-            val isPinkYellow = cfg.themeColor == WidgetInstanceThemeColor.PINK_YELLOW
-            val titleColor = if (isLight) Color.parseColor("#18181B") else Color.parseColor("#FFFDF5")
-            val subColor = if (isLight) Color.parseColor("#5A5D6A") else Color.parseColor("#D4FFFFFF")
-            val lyricColor = when {
-                isLight -> Color.parseColor("#18181B")
-                isPinkYellow -> Color.parseColor("#FFFFFFFF")
-                else -> prefs.widgetAccentColor.colorHex
-            }
-            val tint = if (isLight) Color.parseColor("#18181B") else Color.parseColor("#FFFFFFFF")
-
-            views.setTextViewText(R.id.widget_track_title, state.displayTitle)
-            views.setTextViewText(R.id.widget_track_artist, state.displayArtist)
-            views.setTextColor(R.id.widget_track_title, titleColor)
-            views.setTextColor(R.id.widget_track_artist, subColor)
-            views.setTextColor(R.id.widget_current_line, lyricColor)
-            views.setTextColor(R.id.widget_translation_line, subColor)
-            views.setTextColor(R.id.widget_next_line, subColor)
-
-            views.setViewVisibility(R.id.widget_header_row, if (is2x1) View.GONE else View.VISIBLE)
-            views.setViewVisibility(R.id.widget_btn_refresh, if (cfg.showRefreshButton && !isNarrow) View.VISIBLE else View.GONE)
-            views.setViewVisibility(R.id.widget_btn_settings, if (!is2x1) View.VISIBLE else View.GONE)
-
-            if (!cfg.showLyrics) {
-                views.setViewVisibility(R.id.widget_current_line, if (is2x1) View.VISIBLE else View.GONE)
-                if (is2x1) {
-                    views.setTextViewText(R.id.widget_current_line, state.displayTitle)
-                    views.setTextViewTextSize(R.id.widget_current_line, TypedValue.COMPLEX_UNIT_SP, 14f)
-                    views.setInt(R.id.widget_current_line, "setMaxLines", 1)
-                }
-                views.setViewVisibility(R.id.widget_translation_line, View.GONE)
-                views.setViewVisibility(R.id.widget_next_line, View.GONE)
-            } else {
-                views.setViewVisibility(R.id.widget_current_line, View.VISIBLE)
-                views.setTextViewText(R.id.widget_current_line, state.displayCurrentLine)
-                val mainSp = when {
-                    isCompactBar -> 14f
-                    isTallStage -> prefs.widgetFontSizeSp.coerceIn(16f, 22f)
-                    else -> prefs.widgetFontSizeSp.coerceIn(13f, 18f)
-                }
-                views.setTextViewTextSize(R.id.widget_current_line, TypedValue.COMPLEX_UNIT_SP, mainSp)
-                views.setInt(R.id.widget_current_line, "setMaxLines", if (isCompactBar) 1 else if (isTallStage) 3 else 2)
-
-                val trans = state.displayCurrentTranslation?.takeIf { it.isNotBlank() }
-                val showTrans = cfg.showTranslation && trans != null && !isCompactBar
-                if (showTrans) {
-                    views.setViewVisibility(R.id.widget_translation_line, View.VISIBLE)
-                    views.setTextViewText(R.id.widget_translation_line, trans)
-                } else {
-                    views.setViewVisibility(R.id.widget_translation_line, View.GONE)
-                }
-
-                val nextLine = if (isTallStage) {
-                    state.displayNextLine?.takeIf { it.isNotBlank() && it != "♪" }
-                } else {
-                    null
-                }
-                if (nextLine.isNullOrBlank()) {
-                    views.setViewVisibility(R.id.widget_next_line, View.GONE)
-                } else {
-                    views.setViewVisibility(R.id.widget_next_line, View.VISIBLE)
-                    views.setTextViewText(R.id.widget_next_line, nextLine)
-                }
-            }
-
-            views.setViewVisibility(R.id.widget_controls_row, if (isCompactBar) View.GONE else View.VISIBLE)
-            views.setImageViewResource(R.id.widget_btn_play_pause, if (state.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
-            views.setInt(R.id.widget_btn_prev, "setColorFilter", tint)
-            views.setInt(R.id.widget_btn_play_pause, "setColorFilter", tint)
-            views.setInt(R.id.widget_btn_next, "setColorFilter", tint)
-            views.setInt(R.id.widget_btn_refresh, "setColorFilter", tint)
-            views.setInt(R.id.widget_btn_settings, "setColorFilter", tint)
-
-            val openApp = openAppPendingIntent(context, 320 + appWidgetId)
-            views.setOnClickPendingIntent(R.id.widget_control_root, openApp)
-            views.setOnClickPendingIntent(R.id.widget_lyrics_area, openApp)
             views.setOnClickPendingIntent(
-                R.id.widget_btn_settings,
-                openWidgetConfigPendingIntent(context, appWidgetId)
+                R.id.widget_btn_next,
+                controlBroadcast(context, 4400 + appWidgetId, LiveLyricsControlReceiver.ACTION_NEXT_TRACK)
             )
             views.setOnClickPendingIntent(
                 R.id.widget_btn_refresh,
                 controlBroadcast(context, 4500 + appWidgetId, LiveLyricsControlReceiver.ACTION_REFRESH_LYRICS)
             )
-            bindTransportControls(context, views, 322)
+
             return views
         }
 
-        private fun openWidgetConfigPendingIntent(context: Context, appWidgetId: Int): PendingIntent {
-            val intent = Intent(context, WidgetConfigActivity::class.java).apply {
-                action = AppWidgetManager.ACTION_APPWIDGET_CONFIGURE
-                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        private fun applyAdaptiveSize(views: RemoteViews, viewId: Int, sizeDp: Float) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                views.setViewLayoutWidth(viewId, sizeDp, TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutHeight(viewId, sizeDp, TypedValue.COMPLEX_UNIT_DIP)
             }
-            return PendingIntent.getActivity(
-                context,
-                4000 + appWidgetId,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
         }
 
         private fun openAppPendingIntent(context: Context, requestCode: Int): PendingIntent {
@@ -867,37 +787,6 @@ open class LyricsAppWidgetProvider : AppWidgetProvider() {
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-        }
-
-        private fun bindTransportControls(context: Context, views: RemoteViews, baseRequestCode: Int) {
-            views.setOnClickPendingIntent(
-                R.id.widget_btn_prev,
-                controlBroadcast(context, baseRequestCode, LiveLyricsControlReceiver.ACTION_PREV_TRACK)
-            )
-            views.setOnClickPendingIntent(
-                R.id.widget_btn_play_pause,
-                controlBroadcast(context, baseRequestCode + 1, LiveLyricsControlReceiver.ACTION_PLAY_PAUSE)
-            )
-            views.setOnClickPendingIntent(
-                R.id.widget_btn_next,
-                controlBroadcast(context, baseRequestCode + 2, LiveLyricsControlReceiver.ACTION_NEXT_TRACK)
-            )
-        }
-
-        private fun applyAdaptiveThumbSize(views: RemoteViews, viewId: Int, sizeDp: Float) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                views.setViewLayoutWidth(viewId, sizeDp, TypedValue.COMPLEX_UNIT_DIP)
-                views.setViewLayoutHeight(viewId, sizeDp, TypedValue.COMPLEX_UNIT_DIP)
-            }
-        }
-
-        private fun tintLyricsControls(views: RemoteViews, color: Int) {
-            views.setInt(R.id.widget_btn_prev, "setColorFilter", color)
-            views.setInt(R.id.widget_btn_play_pause, "setColorFilter", color)
-            views.setInt(R.id.widget_btn_next, "setColorFilter", color)
-            views.setInt(R.id.widget_btn_pip, "setColorFilter", color)
-            views.setInt(R.id.widget_btn_refresh, "setColorFilter", color)
-            views.setInt(R.id.widget_btn_settings, "setColorFilter", color)
         }
 
         private fun controlBroadcast(context: Context, requestCode: Int, action: String): PendingIntent {
@@ -914,64 +803,32 @@ open class LyricsAppWidgetProvider : AppWidgetProvider() {
     }
 }
 
-/** Widget 2: Vinyl Turntable Widget (rotating circular cover + lyrics + tap disc to play/pause). */
-class VinylWidgetProvider : AppWidgetProvider() {
-    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        val app = context.applicationContext as? LyricFlowApp
-        val state = app?.lyricsEngine?.state?.value ?: LyricsPlaybackState()
-        for (id in appWidgetIds) {
-            val options = appWidgetManager.getAppWidgetOptions(id)
-            appWidgetManager.updateAppWidget(id, LyricsAppWidgetProvider.buildVinylRemoteViews(context, id, state, options))
-        }
-    }
-
-    override fun onAppWidgetOptionsChanged(
-        context: Context,
-        appWidgetManager: AppWidgetManager,
-        appWidgetId: Int,
-        newOptions: Bundle
-    ) {
-        super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
-        val app = context.applicationContext as? LyricFlowApp
-        val state = app?.lyricsEngine?.state?.value ?: LyricsPlaybackState()
-        appWidgetManager.updateAppWidget(appWidgetId, LyricsAppWidgetProvider.buildVinylRemoteViews(context, appWidgetId, state, newOptions))
-    }
-
-    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
-        super.onDeleted(context, appWidgetIds)
-        for (id in appWidgetIds) {
-            WidgetInstanceConfigStore.delete(context, id)
-        }
-    }
+/**
+ * Widget 1: Vinyl Turntable Lyrics Widget (4x2, defaults to VINYL cover style).
+ */
+class VinylWidgetProvider : LyricsAppWidgetProvider() {
+    override val defaultCoverStyle: WidgetInstanceCoverStyle
+        get() = WidgetInstanceCoverStyle.VINYL
+    override val widgetKind: WidgetKind
+        get() = WidgetKind.VINYL_LYRICS
 }
 
-/** Widget 3: Playback Control Widget (album cover + title/artist + current lyric + 3 transport controls). */
-class PlaybackControlWidgetProvider : AppWidgetProvider() {
-    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        val app = context.applicationContext as? LyricFlowApp
-        val state = app?.lyricsEngine?.state?.value ?: LyricsPlaybackState()
-        for (id in appWidgetIds) {
-            val options = appWidgetManager.getAppWidgetOptions(id)
-            appWidgetManager.updateAppWidget(id, LyricsAppWidgetProvider.buildPlaybackControlRemoteViews(context, id, state, options))
-        }
-    }
+/**
+ * Widget 3: Playback Status Widget (4x2, cover + title/artist + real ProgressBar + controls).
+ */
+class PlaybackControlWidgetProvider : LyricsAppWidgetProvider() {
+    override val defaultCoverStyle: WidgetInstanceCoverStyle
+        get() = WidgetInstanceCoverStyle.IMAGE
+    override val widgetKind: WidgetKind
+        get() = WidgetKind.PLAYBACK_STATUS
+}
 
-    override fun onAppWidgetOptionsChanged(
-        context: Context,
-        appWidgetManager: AppWidgetManager,
-        appWidgetId: Int,
-        newOptions: Bundle
-    ) {
-        super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
-        val app = context.applicationContext as? LyricFlowApp
-        val state = app?.lyricsEngine?.state?.value ?: LyricsPlaybackState()
-        appWidgetManager.updateAppWidget(appWidgetId, LyricsAppWidgetProvider.buildPlaybackControlRemoteViews(context, appWidgetId, state, newOptions))
-    }
-
-    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
-        super.onDeleted(context, appWidgetIds)
-        for (id in appWidgetIds) {
-            WidgetInstanceConfigStore.delete(context, id)
-        }
-    }
+/**
+ * Widget 4: Large 4x4 Stage Lyrics Widget (centered multi-line lyrics + bottom track & controls dock).
+ */
+class StageLyricsWidgetProvider : LyricsAppWidgetProvider() {
+    override val defaultCoverStyle: WidgetInstanceCoverStyle
+        get() = WidgetInstanceCoverStyle.IMAGE
+    override val widgetKind: WidgetKind
+        get() = WidgetKind.LARGE_STAGE
 }

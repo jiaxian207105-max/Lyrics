@@ -146,6 +146,9 @@ fun LyricsStageScreen(
     surfaceStatus: SystemSurfaceStatus,
     hasLiveMicSignal: Boolean = false,
     captureStatusText: String = "",
+    outputDeviceLabel: String = "",
+    activeRhythmSourceLabel: String = "",
+    onRhythmSourceModeChange: (com.example.data.model.RhythmSourceMode) -> Unit = {},
     fetchLogs: List<SourceFetchLog> = emptyList(),
     matchedSourceCandidates: List<com.example.data.remote.MatchedSourceCandidate> = emptyList(),
     isProbingAllSources: Boolean = false,
@@ -182,6 +185,7 @@ fun LyricsStageScreen(
     onStageTextAlignChange: (StageTextAlignMode) -> Unit = {},
     onStageLineSpacingChange: (StageLineSpacing) -> Unit = {},
     onStageBgDimOpacityChange: (Float) -> Unit = {},
+    onStageBackgroundStyleChange: (com.example.data.model.StageBackgroundStyle) -> Unit = {},
     onStageShowPronunciationChange: (Boolean) -> Unit = {},
     onRefreshPlaybackAndLyrics: () -> Unit = {},
     onForceRefetch: () -> Unit = {},
@@ -262,15 +266,14 @@ fun LyricsStageScreen(
     val secondaryColor = MaterialTheme.colorScheme.secondary
     val tertiaryColor = MaterialTheme.colorScheme.tertiary
     val prefs = state.preferences
-    // Warm-white lyric palette (no harsh pure #FFFFFF, no glow bloom, no bright highlight box)
-    val warmWhiteSung = Color(255, 241, 224).copy(alpha = 0.92f)
-    val warmWhiteUnsung = Color(255, 241, 224).copy(alpha = 0.42f)
-    val warmWhiteInactive = Color(255, 241, 224).copy(alpha = 0.34f)
+    // Pure-white lyric palette with crisp readability over frosted-matte backgrounds
+    val pureWhiteSung = Color.White
+    val pureWhiteUnsung = Color.White.copy(alpha = 0.42f)
     val lyricSoftShadow = remember {
         Shadow(
-            color = Color(60, 25, 0).copy(alpha = 0.28f),
-            offset = Offset(0f, 2f),
-            blurRadius = 10f
+            color = Color.Black.copy(alpha = 0.20f),
+            offset = Offset(0f, 1.5f),
+            blurRadius = 8f
         )
     }
     val density = LocalDensity.current
@@ -406,6 +409,8 @@ fun LyricsStageScreen(
                                     text = state.displayTitle,
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = Color.White,
+                                    endHoldMs = 5_000L,
+                                    seamlessLoop = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 Text(
@@ -611,7 +616,7 @@ fun LyricsStageScreen(
                         Icon(
                             imageVector = Icons.Filled.GraphicEq,
                             contentDescription = null,
-                            tint = warmWhiteUnsung,
+                            tint = pureWhiteUnsung,
                             modifier = Modifier.size(48.dp)
                         )
                         Spacer(modifier = Modifier.height(12.dp))
@@ -625,7 +630,7 @@ fun LyricsStageScreen(
                                 fontWeight = FontWeight.ExtraBold,
                                 shadow = lyricSoftShadow
                             ),
-                            color = warmWhiteSung
+                            color = pureWhiteSung
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
@@ -635,7 +640,7 @@ fun LyricsStageScreen(
                                 else -> "請前往「搜尋曲庫」搜尋多來源歌詞或匯入 .lrc 檔案"
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = warmWhiteUnsung,
+                            color = pureWhiteUnsung,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(horizontal = 24.dp)
                         )
@@ -710,14 +715,28 @@ fun LyricsStageScreen(
                                 animationSpec = spring(dampingRatio = 0.85f, stiffness = 260f),
                                 label = "lyric_line_scale"
                             )
-                            // Blur strictly capped at 0.8px so non-active lyrics stay clear and readable
-                            val maxBlurDp = with(density) { 0.8f.toDp() }
+                            // Distance-based progressive fade & depth blur (closer lines clear, farther lines progressively softer & blurrier)
+                            val targetInactiveAlpha = when {
+                                isActive -> 1f
+                                distance == 1 -> 0.48f
+                                distance == 2 -> 0.32f
+                                distance == 3 -> 0.20f
+                                else -> 0.12f
+                            }
+                            val animatedInactiveAlpha by animateFloatAsState(
+                                targetValue = targetInactiveAlpha,
+                                animationSpec = tween(durationMillis = 320),
+                                label = "lyric_inactive_alpha"
+                            )
+                            val inactiveWhiteColor = Color.White.copy(alpha = animatedInactiveAlpha)
+
                             val targetBlurDp by animateDpAsState(
                                 targetValue = when {
                                     isActive || line.isInfoLine -> 0.dp
-                                    distance == 1 -> with(density) { 0.4f.toDp() }
-                                    distance == 2 -> with(density) { 0.6f.toDp() }
-                                    else -> maxBlurDp
+                                    distance == 1 -> 1.2.dp
+                                    distance == 2 -> 2.2.dp
+                                    distance == 3 -> 3.2.dp
+                                    else -> 4.2.dp
                                 },
                                 animationSpec = tween(durationMillis = 320),
                                 label = "lyric_depth_blur"
@@ -761,7 +780,7 @@ fun LyricsStageScreen(
                                                 letterSpacing = lyricLetterSpacing,
                                                 shadow = lyricSoftShadow
                                             ),
-                                            color = if (isActive) warmWhiteSung.copy(alpha = 0.70f) else warmWhiteInactive,
+                                            color = if (isActive) pureWhiteSung.copy(alpha = 0.72f) else inactiveWhiteColor,
                                             textAlign = textAlignMode
                                         )
                                         Spacer(modifier = Modifier.height(2.dp))
@@ -771,14 +790,14 @@ fun LyricsStageScreen(
                                         if (isActive) {
                                             InstrumentalMusicNote(
                                                 isPlaying = state.isPlaying,
-                                                tint = warmWhiteSung,
+                                                tint = pureWhiteSung,
                                                 iconSize = 30.dp
                                             )
                                         } else {
                                             Icon(
                                                 imageVector = Icons.Filled.MusicNote,
                                                 contentDescription = "音樂前奏或間奏",
-                                                tint = warmWhiteInactive,
+                                                tint = inactiveWhiteColor,
                                                 modifier = Modifier.size(20.dp)
                                             )
                                         }
@@ -793,7 +812,7 @@ fun LyricsStageScreen(
                                                 letterSpacing = lyricLetterSpacing,
                                                 shadow = lyricSoftShadow
                                             ),
-                                            color = if (isActive) warmWhiteUnsung else warmWhiteInactive,
+                                            color = if (isActive) pureWhiteUnsung else inactiveWhiteColor,
                                             textAlign = textAlignMode
                                         )
                                     } else if (isActive) {
@@ -801,8 +820,8 @@ fun LyricsStageScreen(
                                             line = line,
                                             effectivePositionMs = state.effectivePositionMs,
                                             chineseMode = prefs.chineseMode,
-                                            activeColor = warmWhiteSung,
-                                            upcomingColor = warmWhiteUnsung,
+                                            activeColor = pureWhiteSung,
+                                            upcomingColor = pureWhiteUnsung,
                                             style = MaterialTheme.typography.headlineSmall.copy(
                                                 fontFamily = lyricFontFamily,
                                                 fontSize = stageFontSize.sp,
@@ -828,7 +847,7 @@ fun LyricsStageScreen(
                                                 letterSpacing = lyricLetterSpacing,
                                                 shadow = lyricSoftShadow
                                             ),
-                                            color = warmWhiteInactive,
+                                            color = inactiveWhiteColor,
                                             textAlign = textAlignMode
                                         )
                                     }
@@ -848,8 +867,8 @@ fun LyricsStageScreen(
                                                 ),
                                                 effectivePositionMs = state.effectivePositionMs,
                                                 chineseMode = prefs.chineseMode,
-                                                activeColor = warmWhiteSung.copy(alpha = 0.78f),
-                                                upcomingColor = warmWhiteUnsung,
+                                                activeColor = pureWhiteSung.copy(alpha = 0.80f),
+                                                upcomingColor = pureWhiteUnsung,
                                                 style = MaterialTheme.typography.bodyMedium.copy(
                                                     fontFamily = lyricFontFamily,
                                                     fontSize = bgFontSize.sp,
@@ -874,7 +893,7 @@ fun LyricsStageScreen(
                                                     letterSpacing = lyricLetterSpacing,
                                                     shadow = lyricSoftShadow
                                                 ),
-                                                color = if (isActive) warmWhiteUnsung else warmWhiteInactive,
+                                                color = if (isActive) pureWhiteUnsung else inactiveWhiteColor,
                                                 textAlign = textAlignMode
                                             )
                                         }
@@ -902,7 +921,7 @@ fun LyricsStageScreen(
                                                 letterSpacing = lyricLetterSpacing,
                                                 shadow = lyricSoftShadow
                                             ),
-                                            color = if (isActive) warmWhiteSung.copy(alpha = 0.72f) else warmWhiteInactive,
+                                            color = if (isActive) pureWhiteSung.copy(alpha = 0.78f) else inactiveWhiteColor,
                                             textAlign = textAlignMode
                                         )
                                     }
@@ -1436,6 +1455,7 @@ fun LyricsStageScreen(
             onStageTextAlignChange = onStageTextAlignChange,
             onStageLineSpacingChange = onStageLineSpacingChange,
             onStageBgDimOpacityChange = onStageBgDimOpacityChange,
+            onStageBackgroundStyleChange = onStageBackgroundStyleChange,
             onStageShowPronunciationChange = onStageShowPronunciationChange,
             onShowTranslationChange = onShowTranslationChange,
             onTranslationDisplayModeChange = onTranslationDisplayModeChange,
@@ -1469,6 +1489,10 @@ fun LyricsStageScreen(
             onDisconnectSpotify = onDisconnectSpotify,
             onCopyTextMessage = onCopyTextMessage,
             liveBeatValue = liveBeatValue,
+            hasCoverArt = state.coverArtBitmap != null && !state.coverArtBitmap.isRecycled,
+            outputDeviceLabel = outputDeviceLabel,
+            activeRhythmSourceLabel = activeRhythmSourceLabel,
+            onRhythmSourceModeChange = onRhythmSourceModeChange,
             currentTrackId = state.document?.id,
             libraryTracks = libraryTracks,
             onSelectCachedTrack = onSelectCachedTrack,

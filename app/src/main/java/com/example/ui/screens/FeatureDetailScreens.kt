@@ -481,12 +481,15 @@ fun WidgetWysiwygPreviewCard(
                     modifier = Modifier.weight(1f)
                 ) {
                     if (prefs.widgetShowHeader) {
+                        val headerText = if (hasActiveTrack) {
+                            val title = state.displayTitle.trim()
+                            val artist = state.displayArtist.trim()
+                            if (artist.isNotBlank() && artist != "選擇歌曲或連結播放器") "$title - $artist" else title
+                        } else {
+                            "詞韻 - 桌面小工具"
+                        }
                         Text(
-                            text = if (hasActiveTrack) {
-                                "${state.displayTitle} · ${state.displayArtist}"
-                            } else {
-                                "詞韻 · 桌面小工具"
-                            },
+                            text = headerText,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = secondaryTextColor,
                             textAlign = textAlign,
@@ -897,23 +900,23 @@ fun PipPreviewFrame(
             },
             label = "pip_wysiwyg_preview"
         ) { mode ->
-            val aspect = when (mode) {
-                PipStyleMode.FLOATING_BAR -> 2.45f
-                PipStyleMode.COMPACT_CARD -> 1.95f
-                PipStyleMode.VINYL_CARD -> 1.85f
-                PipStyleMode.FULL_LYRICS_CARD -> 1.38f
-            }
+            val aspect = mode.previewAspect
+            val widthFraction = if (mode == PipStyleMode.FULL_LYRICS_CARD) 0.62f else 1f
             val radius = prefs.pipCornerRadiusDp.coerceIn(0f, 32f).dp
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(aspect)
-                    .clip(RoundedCornerShape(radius))
-                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(radius))
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                if (hasActiveTrack) {
-                    PipLyricsScreen(state = state, beatEnergy = beatEnergy)
-                } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(widthFraction)
+                        .aspectRatio(aspect)
+                        .clip(RoundedCornerShape(radius))
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(radius))
+                ) {
+                    if (hasActiveTrack) {
+                        PipLyricsScreen(state = state, beatEnergy = beatEnergy)
+                    } else {
                     Surface(
                         shape = RoundedCornerShape(radius),
                         color = Color(0xFF141418),
@@ -938,6 +941,7 @@ fun PipPreviewFrame(
                                 color = Color.White.copy(alpha = 0.62f)
                             )
                         }
+                    }
                     }
                 }
             }
@@ -1106,12 +1110,16 @@ fun PipDetailScreen(
     onPipSecondLineModeChange: (PipSecondLineMode) -> Unit,
     onPipTextAlignChange: (WidgetTextAlign) -> Unit,
     onPipFontSizeChange: (Float) -> Unit,
+    onPipCoverSizeChange: (Float) -> Unit,
     onPipBgDimOpacityChange: (Float) -> Unit,
     onPipCornerRadiusChange: (Float) -> Unit,
     onPipAccentColorChange: (WidgetAccentColor) -> Unit,
     onPipWordByWordChange: (Boolean) -> Unit,
+    onPipShowTitleChange: (Boolean) -> Unit,
+    onPipShowCoverChange: (Boolean) -> Unit,
     onAutoEnterPipChange: (Boolean) -> Unit,
     onPipShowBackgroundChange: (Boolean) -> Unit,
+    onPipBackgroundStyleChange: (com.example.data.model.StageBackgroundStyle) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val prefs = state.preferences
@@ -1189,6 +1197,11 @@ fun PipDetailScreen(
                                 )
                             }
                         }
+                        Text(
+                            text = prefs.pipStyleMode.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = IosSecondaryLabel
+                        )
                     }
                     IosHairlineDivider()
                     IosSegmentedRow(
@@ -1217,11 +1230,60 @@ fun PipDetailScreen(
                     )
                     IosHairlineDivider()
                     IosToggleRow(
+                        title = "顯示歌名",
+                        checked = prefs.pipShowTitle,
+                        onCheckedChange = onPipShowTitleChange,
+                        testTag = "detail_pip_show_title"
+                    )
+                    IosHairlineDivider()
+                    IosToggleRow(
+                        title = "顯示封面",
+                        checked = prefs.pipShowCover,
+                        onCheckedChange = onPipShowCoverChange,
+                        testTag = "detail_pip_show_cover"
+                    )
+                    IosHairlineDivider()
+                    IosToggleRow(
                         title = "顯示專輯封面背景",
                         checked = prefs.pipShowBackground,
                         onCheckedChange = onPipShowBackgroundChange,
                         testTag = "detail_pip_bg"
                     )
+                    if (prefs.pipShowBackground) {
+                        IosHairlineDivider()
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                        ) {
+                            Text(
+                                text = "子母畫面背景模式（獨立於舞台）",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = Color.White
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                            ) {
+                                com.example.data.model.StageBackgroundStyle.entries.forEach { bgStyle ->
+                                    IosChoicePill(
+                                        text = bgStyle.label,
+                                        selected = prefs.pipBackgroundStyle == bgStyle,
+                                        onClick = { onPipBackgroundStyleChange(bgStyle) },
+                                        testTag = "detail_pip_bg_style_${bgStyle.name.lowercase()}"
+                                    )
+                                }
+                            }
+                            Text(
+                                text = prefs.pipBackgroundStyle.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = IosSecondaryLabel
+                            )
+                        }
+                    }
                     IosHairlineDivider()
                     IosToggleRow(
                         title = "退回桌面自動切換子母畫面",
@@ -1243,6 +1305,15 @@ fun PipDetailScreen(
                         range = 14f..28f,
                         onValueChange = onPipFontSizeChange,
                         testTag = "detail_pip_font_slider"
+                    )
+                    IosHairlineDivider()
+                    IosSliderRow(
+                        label = "封面大小",
+                        valueText = "${prefs.pipCoverSizeDp.toInt()} dp",
+                        value = prefs.pipCoverSizeDp,
+                        range = 40f..148f,
+                        onValueChange = onPipCoverSizeChange,
+                        testTag = "detail_pip_cover_size_slider"
                     )
                     IosHairlineDivider()
                     IosSliderRow(
@@ -1357,65 +1428,84 @@ fun WidgetDetailScreen(
                 )
             }
 
-            // Three dedicated Android AppWidgetProviders ready to pin
+            // Four dedicated Android AppWidgetProviders ready to pin (2x2 grid)
             item {
                 IosSectionTitle(
                     if (activeWidgetCount > 0) "新增至桌面（目前桌面已有 $activeWidgetCount 個）"
-                    else "新增至桌面（三種專用小工具）"
+                    else "新增至桌面（四種專用小工具）"
                 )
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    WidgetSizeTemplate.entries.forEach { template ->
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = IosGroupSurface,
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { onPinWidget(template) }
-                                .testTag("detail_pin_${template.name.lowercase()}")
+                Spacer(modifier = Modifier.height(8.dp))
+                val rows = WidgetSizeTemplate.entries.chunked(2)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    rows.forEach { rowTemplates ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp)
-                            ) {
-                                Icon(
-                                    imageVector = when (template) {
-                                        WidgetSizeTemplate.VINYL_WIDGET -> Icons.Filled.Album
-                                        WidgetSizeTemplate.PLAYBACK_CONTROL_WIDGET -> Icons.Filled.PlayArrow
-                                        WidgetSizeTemplate.LYRICS_WIDGET -> Icons.Filled.Widgets
-                                    },
-                                    contentDescription = null,
-                                    tint = Color(0xFF0A84FF),
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Text(
-                                    text = template.label.removeSuffix("小工具"),
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            rowTemplates.forEach { template ->
+                                val sizeHint = when (template) {
+                                    WidgetSizeTemplate.VINYL_WIDGET -> "4×2 · 歌名＋歌詞＋黑膠"
+                                    WidgetSizeTemplate.LYRICS_WIDGET -> "4×1 · 精簡純歌詞條"
+                                    WidgetSizeTemplate.PLAYBACK_CONTROL_WIDGET -> "4×2 · 封面＋進度條＋控制"
+                                    WidgetSizeTemplate.STAGE_WIDGET -> "4×4 · 大版面多行歌詞"
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = IosGroupSurface,
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable { onPinWidget(template) }
+                                        .testTag("detail_pin_${template.name.lowercase()}")
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.AddCircleOutline,
-                                        contentDescription = null,
-                                        tint = IosSecondaryLabel,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                    Text(
-                                        text = "新增",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = IosSecondaryLabel
-                                    )
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 14.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = when (template) {
+                                                WidgetSizeTemplate.VINYL_WIDGET -> Icons.Filled.Album
+                                                WidgetSizeTemplate.PLAYBACK_CONTROL_WIDGET -> Icons.Filled.PlayArrow
+                                                WidgetSizeTemplate.LYRICS_WIDGET -> Icons.Filled.Widgets
+                                                WidgetSizeTemplate.STAGE_WIDGET -> Icons.Filled.MusicNote
+                                            },
+                                            contentDescription = null,
+                                            tint = Color(0xFF0A84FF),
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Text(
+                                            text = template.label,
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = sizeHint,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = IosSecondaryLabel,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.AddCircleOutline,
+                                                contentDescription = null,
+                                                tint = Color(0xFF64B5FF),
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = "加入桌面",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = Color(0xFF64B5FF)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1424,165 +1514,39 @@ fun WidgetDetailScreen(
             }
 
             item {
-                IosSectionTitle("顯示設定")
-                Spacer(modifier = Modifier.height(6.dp))
-                IosSettingsGroupCard {
-                    IosSegmentedRow(
-                        label = "封面樣式",
-                        options = listOf(true, false),
-                        selected = isVinylCover,
-                        labelOf = { if (it) "黑膠" else "圖片" },
-                        onSelect = { useVinyl ->
-                            if (useVinyl) {
-                                onWidgetLayoutPresetChange(WidgetLayoutPreset.VINYL_DISC)
-                            } else {
-                                onWidgetLayoutPresetChange(WidgetLayoutPreset.COVER_CONTROLS)
-                                if (prefs.widgetTheme == WidgetThemeStyle.VINYL_CARD) {
-                                    onWidgetThemeChange(WidgetThemeStyle.ALBUM_BLUR)
-                                }
-                            }
-                        },
-                        tagPrefix = "detail_widget_cover_style"
-                    )
-                    IosHairlineDivider()
-                    IosToggleRow(
-                        title = "顯示第二行（下一句）",
-                        checked = prefs.widgetShowSecondLine,
-                        onCheckedChange = onWidgetShowSecondLineChange,
-                        testTag = "detail_widget_second_line"
-                    )
-                    IosHairlineDivider()
-                    IosToggleRow(
-                        title = "顯示翻譯（如有）",
-                        checked = prefs.widgetShowTranslation,
-                        onCheckedChange = onWidgetShowTranslationChange,
-                        testTag = "detail_widget_translation"
-                    )
-                    IosHairlineDivider()
-                    IosToggleRow(
-                        title = "顯示歌名與歌手標題",
-                        checked = prefs.widgetShowHeader,
-                        onCheckedChange = onWidgetShowHeaderChange,
-                        testTag = "detail_widget_header"
-                    )
-                    IosHairlineDivider()
-                    IosToggleRow(
-                        title = "顯示播放控制與刷新按鈕",
-                        checked = prefs.widgetShowControls,
-                        onCheckedChange = onWidgetShowControlsChange,
-                        testTag = "detail_widget_controls"
-                    )
-                }
-            }
-
-            item {
-                IosSectionTitle("版型與主題")
+                IosSectionTitle("獨立長按客製化")
                 Spacer(modifier = Modifier.height(6.dp))
                 IosSettingsGroupCard {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
                     ) {
                         Text(
-                            text = "小工具版型",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            text = "每個桌面小工具各自獨立，互不影響",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                             color = Color.White
                         )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                        ) {
-                            WidgetLayoutPreset.entries.forEach { preset ->
-                                IosChoicePill(
-                                    text = preset.label,
-                                    selected = prefs.widgetLayoutPreset == preset,
-                                    onClick = { onWidgetLayoutPresetChange(preset) },
-                                    testTag = "detail_widget_preset_${preset.name.lowercase()}"
-                                )
-                            }
-                        }
-                    }
-                    IosHairlineDivider()
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
-                    ) {
                         Text(
-                            text = "背景風格",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                            color = Color.White
+                            text = "新增到桌面後，長按該小工具點「設定小工具」，即可單獨調整以下 14 項外觀與顯示設定（小工具畫面不放置齒輪按鈕）：",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = IosSecondaryLabel,
+                            lineHeight = 18.sp
                         )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                        ) {
-                            WidgetThemeStyle.entries.forEach { theme ->
-                                IosChoicePill(
-                                    text = theme.label,
-                                    selected = prefs.widgetTheme == theme,
-                                    onClick = { onWidgetThemeChange(theme) },
-                                    testTag = "detail_widget_theme_${theme.name.lowercase()}"
-                                )
-                            }
-                        }
+                        Text(
+                            text = "• 顯示歌詞、顯示歌名（關掉只留歌詞／封面）、顯示翻譯、顯示播放控制（4×1 預設隱藏）、顯示刷新按鈕、第二行顯示（不顯示／下一行／翻譯）\n• 背景主題色（專輯封面／深色霧面／粉黃漸層／暖白極簡）\n• 封面樣式（黑膠／方形）、黑膠／封面位置（靠左／靠右，4×1 預設靠左）、文字對齊（左／中／右）\n• 字體大小、黑膠／封面大小（共用同一滑桿）、背景暗度、圓角弧度",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.80f),
+                            lineHeight = 20.sp
+                        )
                     }
-                    IosHairlineDivider()
-                    IosSegmentedRow(
-                        label = "文字對齊",
-                        options = listOf(WidgetTextAlign.LEFT, WidgetTextAlign.CENTER, WidgetTextAlign.RIGHT),
-                        selected = prefs.widgetTextAlign,
-                        labelOf = { it.label },
-                        onSelect = onWidgetTextAlignChange,
-                        tagPrefix = "detail_widget_align"
-                    )
-                    IosHairlineDivider()
-                    IosSliderRow(
-                        label = "字體大小",
-                        valueText = "${prefs.widgetFontSizeSp.toInt()} sp",
-                        value = prefs.widgetFontSizeSp,
-                        range = 13f..26f,
-                        onValueChange = onWidgetFontSizeChange,
-                        testTag = "detail_widget_font_slider"
-                    )
-                    IosHairlineDivider()
-                    IosSliderRow(
-                        label = "背景不透明度",
-                        valueText = "${(prefs.widgetBgOpacity * 100).toInt()}%",
-                        value = prefs.widgetBgOpacity,
-                        range = 0.25f..1f,
-                        onValueChange = onWidgetBgOpacityChange,
-                        testTag = "detail_widget_opacity_slider"
-                    )
-                    IosHairlineDivider()
-                    IosSliderRow(
-                        label = "圓角弧度",
-                        valueText = "${prefs.widgetCornerRadiusDp.toInt()} dp",
-                        value = prefs.widgetCornerRadiusDp,
-                        range = 4f..32f,
-                        onValueChange = onWidgetCornerRadiusChange,
-                        testTag = "detail_widget_radius_slider"
-                    )
-                    IosHairlineDivider()
-                    IosColorDotsRow(
-                        label = "主題顏色",
-                        selected = prefs.widgetAccentColor,
-                        onSelect = onWidgetAccentColorChange,
-                        tagPrefix = "detail_widget_color"
-                    )
                 }
             }
 
             item {
                 Text(
-                    text = "使用說明：可透過上方按鈕直接固定「歌詞小工具」、「黑膠轉盤小工具」或「播放控制小工具」到桌面，或長按桌面空白處由系統小工具清單加入。切歌與換行皆會即時同步真實專輯封面與歌詞。",
+                    text = "使用說明：在 Android 桌面長按空白處 → 小工具 →「詞韻」，也可直接看到這四種不同大小與版面的小工具。拖曳邊框可自動切換 2×1、4×1、2×2、4×2 與 4×4 版面。",
                     style = MaterialTheme.typography.bodySmall,
                     color = IosSecondaryLabel,
                     lineHeight = 18.sp,

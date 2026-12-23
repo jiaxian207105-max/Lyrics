@@ -107,6 +107,8 @@ class MainActivity : ComponentActivity() {
                 val hasLiveMicSignal by viewModel.hasLiveMicSignal.collectAsStateWithLifecycle()
                 val isAudioPulseListening by viewModel.isAudioPulseListening.collectAsStateWithLifecycle()
                 val captureStatusText by viewModel.captureStatusText.collectAsStateWithLifecycle()
+                val outputDeviceLabel by viewModel.outputDeviceLabel.collectAsStateWithLifecycle()
+                val activeRhythmSourceLabel by viewModel.activeRhythmSourceLabel.collectAsStateWithLifecycle()
                 val fetchLogs by viewModel.fetchLogs.collectAsStateWithLifecycle()
                 val matchedSourceCandidates by viewModel.matchedSourceCandidates.collectAsStateWithLifecycle()
                 val isProbingAllSources by viewModel.isProbingAllSources.collectAsStateWithLifecycle()
@@ -122,12 +124,17 @@ class MainActivity : ComponentActivity() {
                     playbackState.isPlaying,
                     playbackState.preferences.pipAspectMode,
                     playbackState.preferences.pipStyleMode,
+                    playbackState.preferences.pipShowTitle,
+                    playbackState.preferences.pipShowCover,
                     playbackState.preferences.autoEnterPip
                 ) {
                     updatePipParams(playbackState)
                 }
 
-                LaunchedEffect(playbackState.preferences.audioPulseEnabled) {
+                LaunchedEffect(
+                    playbackState.preferences.audioPulseEnabled,
+                    playbackState.preferences.rhythmSourceMode
+                ) {
                     viewModel.syncAudioPulseLifecycle(isVisibleOrPip = true)
                 }
 
@@ -146,6 +153,8 @@ class MainActivity : ComponentActivity() {
                         hasLiveMicSignal = hasLiveMicSignal,
                         isAudioPulseListening = isAudioPulseListening,
                         captureStatusText = captureStatusText,
+                        outputDeviceLabel = outputDeviceLabel,
+                        activeRhythmSourceLabel = activeRhythmSourceLabel,
                         fetchLogs = fetchLogs,
                         matchedSourceCandidates = matchedSourceCandidates,
                         isProbingAllSources = isProbingAllSources,
@@ -288,13 +297,8 @@ class MainActivity : ComponentActivity() {
     private fun buildPipParams(state: LyricsPlaybackState): PictureInPictureParams? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
 
-        val aspectMode = state.preferences.pipAspectMode
-        val ratio = when (state.preferences.pipStyleMode) {
-            PipStyleMode.FLOATING_BAR -> Rational(21, 9)
-            PipStyleMode.COMPACT_CARD -> Rational(aspectMode.ratioWidth, aspectMode.ratioHeight)
-            PipStyleMode.VINYL_CARD -> Rational(16, 10)
-            PipStyleMode.FULL_LYRICS_CARD -> Rational(4, 3)
-        }
+        val styleMode = state.preferences.pipStyleMode
+        val ratio = Rational(styleMode.ratioWidth, styleMode.ratioHeight)
 
         val prevAction = RemoteAction(
             Icon.createWithResource(this, R.drawable.ic_prev_line),
@@ -357,6 +361,8 @@ private fun MainAppShell(
     hasLiveMicSignal: Boolean,
     isAudioPulseListening: Boolean,
     captureStatusText: String,
+    outputDeviceLabel: String,
+    activeRhythmSourceLabel: String,
     fetchLogs: List<com.example.data.model.SourceFetchLog>,
     matchedSourceCandidates: List<com.example.data.remote.MatchedSourceCandidate>,
     isProbingAllSources: Boolean,
@@ -635,12 +641,16 @@ private fun MainAppShell(
                                 onPipSecondLineModeChange = viewModel::setPipSecondLineMode,
                                 onPipTextAlignChange = viewModel::setPipTextAlign,
                                 onPipFontSizeChange = viewModel::setPipFontSize,
+                                onPipCoverSizeChange = viewModel::setPipCoverSizeDp,
                                 onPipBgDimOpacityChange = viewModel::setPipBgDimOpacity,
                                 onPipCornerRadiusChange = viewModel::setPipCornerRadiusDp,
                                 onPipAccentColorChange = viewModel::setPipAccentColor,
                                 onPipWordByWordChange = viewModel::setPipWordByWord,
+                                onPipShowTitleChange = viewModel::setPipShowTitle,
+                                onPipShowCoverChange = viewModel::setPipShowCover,
                                 onAutoEnterPipChange = viewModel::setAutoEnterPip,
-                                onPipShowBackgroundChange = viewModel::setPipShowBackground
+                                onPipShowBackgroundChange = viewModel::setPipShowBackground,
+                                onPipBackgroundStyleChange = viewModel::setPipBackgroundStyle
                             )
                         }
 
@@ -684,6 +694,7 @@ private fun MainAppShell(
                                 onStageTextAlignChange = viewModel::setStageTextAlign,
                                 onStageLineSpacingChange = viewModel::setStageLineSpacing,
                                 onStageBgDimOpacityChange = viewModel::setStageBgDimOpacity,
+                                onStageBackgroundStyleChange = viewModel::setStageBackgroundStyle,
                                 onStageShowPronunciationChange = viewModel::setStageShowPronunciation,
                                 onForceRefetch = viewModel::forceRefetchCurrentTrack,
                                 onClearCache = viewModel::clearLyricsCache,
@@ -711,6 +722,18 @@ private fun MainAppShell(
                                 onDisconnectSpotify = viewModel::disconnectSpotify,
                                 onCopyTextMessage = viewModel::showMessage,
                                 liveBeatValue = liveRenderedBeatValue,
+                                outputDeviceLabel = outputDeviceLabel,
+                                activeRhythmSourceLabel = activeRhythmSourceLabel,
+                                onRhythmSourceModeChange = { mode ->
+                                    if (mode == com.example.data.model.RhythmSourceMode.VISUALIZER &&
+                                        !viewModel.beatDetector.hasRecordPermission()
+                                    ) {
+                                        viewModel.setRhythmSourceMode(mode)
+                                        requestVisualizerRhythm()
+                                    } else {
+                                        viewModel.setRhythmSourceMode(mode)
+                                    }
+                                },
                                 libraryTracks = libraryTracks,
                                 onSelectCachedTrack = { entity ->
                                     viewModel.playCachedTrack(entity)
@@ -741,6 +764,18 @@ private fun MainAppShell(
                 surfaceStatus = surfaceStatus,
                 hasLiveMicSignal = hasLiveMicSignal,
                 captureStatusText = captureStatusText,
+                outputDeviceLabel = outputDeviceLabel,
+                activeRhythmSourceLabel = activeRhythmSourceLabel,
+                onRhythmSourceModeChange = { mode ->
+                    if (mode == com.example.data.model.RhythmSourceMode.VISUALIZER &&
+                        !viewModel.beatDetector.hasRecordPermission()
+                    ) {
+                        viewModel.setRhythmSourceMode(mode)
+                        requestVisualizerRhythm()
+                    } else {
+                        viewModel.setRhythmSourceMode(mode)
+                    }
+                },
                 fetchLogs = fetchLogs,
                 matchedSourceCandidates = matchedSourceCandidates,
                 isProbingAllSources = isProbingAllSources,
@@ -783,6 +818,7 @@ private fun MainAppShell(
                 onStageTextAlignChange = viewModel::setStageTextAlign,
                 onStageLineSpacingChange = viewModel::setStageLineSpacing,
                 onStageBgDimOpacityChange = viewModel::setStageBgDimOpacity,
+                onStageBackgroundStyleChange = viewModel::setStageBackgroundStyle,
                 onStageShowPronunciationChange = viewModel::setStageShowPronunciation,
                 onRefreshPlaybackAndLyrics = viewModel::refreshCurrentPlaybackAndLyrics,
                 onForceRefetch = viewModel::forceRefetchCurrentTrack,
