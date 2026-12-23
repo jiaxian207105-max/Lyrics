@@ -65,12 +65,32 @@
             </LinearLayout>
 
             <ImageButton
+                android:id="@+id/widget_btn_refresh"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="@android:color/transparent"
+                android:contentDescription="@string/cd_widget_refresh"
+                android:padding="7dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_widget_refresh" />
+
+            <ImageButton
+                android:id="@+id/widget_btn_settings"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="@android:color/transparent"
+                android:contentDescription="@string/cd_widget_settings"
+                android:padding="7dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_widget_settings" />
+
+            <ImageButton
                 android:id="@+id/widget_btn_pip"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
                 android:background="@android:color/transparent"
                 android:contentDescription="@string/cd_enter_pip"
-                android:padding="12dp"
+                android:padding="7dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/ic_pip" />
         </LinearLayout>

@@ -199,8 +199,11 @@ class LyricsEngine(
 
     private var onSurfaceSync: ((LyricsPlaybackState) -> Unit)? = null
     private var onNotificationTickSync: ((LyricsPlaybackState) -> Unit)? = null
+    private var onWidgetVinylTick: ((LyricsPlaybackState, Float) -> Unit)? = null
     private var autoCloseJob: Job? = null
     private var lastNotifWordTickElapsedMs: Long = 0L
+    private var lastWidgetVinylTickElapsedMs: Long = 0L
+    private var widgetVinylAngleDeg: Float = 0f
     private var lastNotifiedLineIndex: Int = Int.MIN_VALUE
     private var lastNotifiedTitle: String? = null
     private var lastNotifiedPlaying: Boolean? = null
@@ -1292,7 +1295,13 @@ class LyricsEngine(
                     coverTrackKey = incomingTrackKey,
                     coverVersion = if (isFreshBitmap) current.coverVersion + 1 else current.coverVersion
                 )
-                updated.copy(currentLineIndex = computeLineIndex(updated.document, updated.effectivePositionMs))
+                updated.copy(
+                    currentLineIndex = computeLineIndex(
+                        document = updated.document,
+                        effectivePositionMs = updated.effectivePositionMs,
+                        currentIndex = current.currentLineIndex
+                    )
+                )
             }
             if (isPlaying) startTicker() else stopTicker()
             dispatchSurfaceSyncIfNeeded(force = isFreshBitmap)
@@ -1500,7 +1509,7 @@ class LyricsEngine(
 
                 val effectivePos = (nextPos + current.document.offsetMs + current.preferences.lyricOffsetMs + current.preferences.globalLyricDelayMs)
                     .coerceAtLeast(0L)
-                val nextIndex = computeLineIndex(current.document, effectivePos)
+                val nextIndex = computeLineIndex(current.document, effectivePos, current.currentLineIndex)
 
                 _state.update {
                     it.copy(
@@ -1524,26 +1533,21 @@ class LyricsEngine(
         return (systemAnchorPosMs + (elapsed * systemPlaybackSpeed).toLong()).coerceAtLeast(0L)
     }
 
-    private fun computeLineIndex(document: LyricsDocument?, effectivePositionMs: Long): Int {
+    private fun computeLineIndex(
+        document: LyricsDocument?,
+        effectivePositionMs: Long,
+        currentIndex: Int = -1
+    ): Int {
         val lines = document?.lines ?: return -1
-        if (lines.isEmpty()) return -1
-        var low = 0
-        var high = lines.lastIndex
-        var result = -1
-        while (low <= high) {
-            val mid = (low + high) ushr 1
-            if (lines[mid].startMs <= effectivePositionMs) {
-                result = mid
-                low = mid + 1
-            } else {
-                high = mid - 1
-            }
-        }
-        return result
+        return resolveLineIndex(lines, effectivePositionMs, currentIndex)
     }
 
     fun registerNotificationTickCallback(callback: ((LyricsPlaybackState) -> Unit)?) {
         onNotificationTickSync = callback
+    }
+
+    fun registerWidgetVinylTickCallback(callback: ((LyricsPlaybackState, Float) -> Unit)?) {
+        onWidgetVinylTick = callback
     }
 
     private fun scheduleOrCancelAutoClose(state: LyricsPlaybackState) {
@@ -1586,20 +1590,92 @@ class LyricsEngine(
             lastNotifiedPlaying = s.isPlaying
             lastNotifiedCoverVersion = s.coverVersion
             lastNotifiedPrefs = s.preferences
-            lastNotifWordTickElapsedMs = SystemClock.elapsedRealtime()
+            val now = SystemClock.elapsedRealtime()
+            lastNotifWordTickElapsedMs = now
+            lastWidgetVinylTickElapsedMs = now
             scheduleOrCancelAutoClose(s)
             onSurfaceSync?.invoke(s)
-        } else if (
-            s.isPlaying &&
-            s.preferences.liveNotificationEnabled &&
-            s.preferences.wordByWordEnabled &&
-            s.currentLine?.syllables?.isNotEmpty() == true
-        ) {
+        } else if (s.isPlaying) {
             val now = SystemClock.elapsedRealtime()
-            if (now - lastNotifWordTickElapsedMs >= 280L) {
+            if (
+                s.preferences.liveNotificationEnabled &&
+                s.preferences.wordByWordEnabled &&
+                s.currentLine?.syllables?.isNotEmpty() == true &&
+                now - lastNotifWordTickElapsedMs >= 280L
+            ) {
                 lastNotifWordTickElapsedMs = now
                 onNotificationTickSync?.invoke(s)
             }
+            if (now - lastWidgetVinylTickElapsedMs >= 500L) {
+                lastWidgetVinylTickElapsedMs = now
+                widgetVinylAngleDeg = (widgetVinylAngleDeg + 15f) % 360f
+                onWidgetVinylTick?.invoke(s, widgetVinylAngleDeg)
+            }
+        }
+    }
+
+    companion object {
+        /**
+         * Returns the true end timestamp of a lyric line, respecting both explicit line endMs
+         * and the final syllable's endMs so word-timed lines never cut off before the last word finishes.
+         */
+        fun effectiveLineEndMs(line: LyricLine): Long {
+            val lastSylEnd = line.syllables.lastOrNull()?.endMs ?: 0L
+            return maxOf(line.endMs, lastSylEnd)
+        }
+
+        /**
+         * Strictly resolves the active lyric line index without ever jumping early to the next line:
+         * - While the currently active line (including word-timed or instrumental ♪ lines) has not yet
+         *   reached its [effectiveLineEndMs], hold [currentIndex] even if the next line's startMs overlaps.
+         * - Otherwise binary-search for the latest started line, while also honoring any immediately
+         *   preceding line whose vocal duration has not yet finished.
+         */
+        fun resolveLineIndex(
+            lines: List<LyricLine>,
+            effectivePositionMs: Long,
+            currentIndex: Int = -1
+        ): Int {
+            if (lines.isEmpty()) return -1
+
+            // 1. Hold current active line until its true effectiveEndMs completes (never jump early!)
+            if (currentIndex in lines.indices) {
+                val cur = lines[currentIndex]
+                val curEnd = effectiveLineEndMs(cur)
+                if (curEnd > cur.startMs && effectivePositionMs >= cur.startMs && effectivePositionMs < curEnd) {
+                    return currentIndex
+                }
+            }
+
+            // 2. Binary search for the latest line with startMs <= effectivePositionMs
+            var low = 0
+            var high = lines.lastIndex
+            var result = -1
+            while (low <= high) {
+                val mid = (low + high) ushr 1
+                if (lines[mid].startMs <= effectivePositionMs) {
+                    result = mid
+                    low = mid + 1
+                } else {
+                    high = mid - 1
+                }
+            }
+            if (result <= 0) return result
+
+            // 3. If an earlier overlapping line hasn't finished yet (and we haven't already left it),
+            // stay on the earlier line until its effectiveEndMs passes.
+            var candidate = result
+            val lowerBound = (result - 3).coerceAtLeast(0)
+            for (i in (result - 1) downTo lowerBound) {
+                val prev = lines[i]
+                val prevEnd = effectiveLineEndMs(prev)
+                if (effectivePositionMs >= prev.startMs && effectivePositionMs < prevEnd) {
+                    candidate = i
+                } else if (effectivePositionMs >= prevEnd) {
+                    break
+                }
+            }
+            return candidate
         }
     }
 }

@@ -178,9 +178,17 @@ class LyricsNotificationListenerService : NotificationListenerService() {
             ?: ""
         val album = metadata.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty()
         val duration = metadata.getLong(MediaMetadata.METADATA_KEY_DURATION).coerceAtLeast(0L)
-        val position = playbackState?.position?.coerceAtLeast(0L) ?: 0L
+        val rawPosition = playbackState?.position?.coerceAtLeast(0L) ?: 0L
         val isPlaying = playbackState?.state == PlaybackState.STATE_PLAYING
-        val speed = playbackState?.playbackSpeed ?: 1f
+        val speed = playbackState?.playbackSpeed?.takeIf { it > 0f } ?: 1f
+        val lastPosUpdateElapsed = playbackState?.lastPositionUpdateTime ?: 0L
+        val position = if (isPlaying && lastPosUpdateElapsed > 0L) {
+            val elapsedDelta = (android.os.SystemClock.elapsedRealtime() - lastPosUpdateElapsed).coerceAtLeast(0L)
+            val interpolated = rawPosition + (elapsedDelta * speed).toLong()
+            if (duration > 0L) interpolated.coerceIn(0L, duration) else interpolated
+        } else {
+            rawPosition
+        }
 
         val trackKey = CoverArtFetcher.cacheKeyOf(title, artist)
         val isNewTrack = lastPushedTrackKey != null && lastPushedTrackKey != trackKey

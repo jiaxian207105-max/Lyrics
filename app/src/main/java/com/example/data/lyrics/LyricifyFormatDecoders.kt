@@ -441,8 +441,20 @@ internal object LyricifyFormatDecoders {
             return null
         }
 
-        val translationsMap = mutableMapOf<String, String>()
+        // Map key -> Pair(priority, text). Priority: 3 = zh-Hant/TW/HK, 2 = generic zh/cmn, 1 = zh-Hans/CN, 0 = unlabeled CJK
+        val translationsMap = mutableMapOf<String, Pair<Int, String>>()
         val rawList = mutableListOf<RawP>()
+
+        fun chineseLangPriority(langRaw: String?): Int {
+            val l = langRaw?.trim()?.lowercase()?.replace('_', '-') ?: return 0
+            if (l.contains("latn") || l.contains("roman") || l.contains("pinyin")) return -1
+            return when {
+                l == "zh-hant" || l.startsWith("zh-hant-") || l == "zh-tw" || l == "zh-hk" || l == "zh-mo" -> 3
+                l == "zh" || l == "cmn" || l == "yue" -> 2
+                l == "zh-hans" || l.startsWith("zh-hans-") || l == "zh-cn" || l == "zh-sg" -> 1
+                else -> -1
+            }
+        }
 
         val ok = runCatching {
             val factory = org.xmlpull.v1.XmlPullParserFactory.newInstance().apply {
@@ -464,6 +476,7 @@ internal object LyricifyFormatDecoders {
             var inDiv = false
             var inTranslations = false
             var inTransliterations = false
+            var currentTranslationLangPriority = -1
             var currentTransFor: String? = null
             val currentTransBuf = StringBuilder()
 
@@ -525,11 +538,35 @@ internal object LyricifyFormatDecoders {
                     org.xmlpull.v1.XmlPullParser.START_TAG -> {
                         val tag = localNameOf(parser.name)
                         when {
-                            tag == "translations" -> inTranslations = true
+                            tag == "translations" -> {
+                                inTranslations = true
+                                currentTranslationLangPriority = -1
+                            }
+                            inTranslations && tag == "translation" -> {
+                                val typeAttr = attrLocal(parser, "type")?.lowercase().orEmpty()
+                                val langAttr = attrLocal(parser, "lang")
+                                currentTranslationLangPriority = if (typeAttr.contains("transliterat") || typeAttr.contains("roman")) {
+                                    -1
+                                } else {
+                                    chineseLangPriority(langAttr)
+                                }
+                            }
                             tag == "transliterations" || tag == "transliteration" -> inTransliterations = true
                             inTranslations && !inTransliterations && tag == "text" -> {
-                                currentTransFor = attrLocal(parser, "for")?.trim()
-                                currentTransBuf.clear()
+                                val textLang = attrLocal(parser, "lang")
+                                val effectivePriority = if (textLang != null) {
+                                    chineseLangPriority(textLang)
+                                } else if (currentTranslationLangPriority >= 0) {
+                                    currentTranslationLangPriority
+                                } else {
+                                    0
+                                }
+                                if (effectivePriority >= 0) {
+                                    currentTransFor = attrLocal(parser, "for")?.trim()
+                                    currentTransBuf.clear()
+                                } else {
+                                    currentTransFor = null
+                                }
                             }
                             tag == "body" -> inBody = true
                             inBody && !inTransliterations && tag == "div" -> inDiv = true
@@ -569,13 +606,24 @@ internal object LyricifyFormatDecoders {
                     org.xmlpull.v1.XmlPullParser.END_TAG -> {
                         val tag = localNameOf(parser.name)
                         when {
-                            tag == "translations" -> inTranslations = false
+                            tag == "translations" -> {
+                                inTranslations = false
+                                currentTranslationLangPriority = -1
+                            }
+                            tag == "translation" -> {
+                                currentTranslationLangPriority = -1
+                            }
                             tag == "transliterations" || tag == "transliteration" -> inTransliterations = false
                             currentTransFor != null && tag == "text" -> {
                                 val key = currentTransFor!!
                                 val txt = currentTransBuf.toString().replace(Regex("""\s+"""), " ").trim()
-                                if (txt.isNotEmpty() && !translationsMap.containsKey(key)) {
-                                    translationsMap[key] = txt
+                                val prio = currentTranslationLangPriority.coerceAtLeast(0)
+                                val hasCjk = txt.any { it in '\u4E00'..'\u9FFF' }
+                                if (txt.isNotEmpty() && (prio > 0 || hasCjk)) {
+                                    val prev = translationsMap[key]
+                                    if (prev == null || prio > prev.first) {
+                                        translationsMap[key] = prio to txt
+                                    }
                                 }
                                 currentTransFor = null
                                 currentTransBuf.clear()
@@ -693,7 +741,7 @@ internal object LyricifyFormatDecoders {
                 r.agent == firstAgent -> LyricAlignment.LEFT
                 else -> LyricAlignment.RIGHT
             }
-            val rawTrans = r.lineKey?.let { translationsMap[it] }
+            val rawTrans = r.lineKey?.let { translationsMap[it]?.second }
             val filteredTrans = rawTrans?.takeUnless {
                 com.example.data.model.isRedundantTranslation(r.text, it)
             }

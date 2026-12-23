@@ -13,11 +13,55 @@ data class LyricSyllable(
     val spaceAfter: Boolean = false
 )
 
+private fun containsCjkHan(text: String): Boolean =
+    text.any { ch -> ch in '\u4E00'..'\u9FFF' || ch in '\u3400'..'\u4DBF' }
+
+private fun containsEastAsianNonLatin(text: String): Boolean =
+    text.any { ch ->
+        ch in '\uAC00'..'\uD7AF' || // Hangul Syllables
+            ch in '\u1100'..'\u11FF' || // Hangul Jamo
+            ch in '\u3130'..'\u318F' || // Hangul Compatibility Jamo
+            ch in '\u3040'..'\u30FF' || // Hiragana & Katakana
+            ch in '\u4E00'..'\u9FFF'    // CJK Unified Ideographs
+    }
+
 /**
- * Returns true when a candidate translation line is blank or duplicates the original lyric
- * after stripping whitespace, punctuation, and letter casing (e.g. "Yougotit,yeah" vs "You got it, yeah").
+ * Detects romanized pronunciation text (e.g. Korean "Bbang-ya", "An-nyeong-ha-se-yo", Japanese romaji,
+ * Chinese pinyin) that must NEVER be displayed as a translation line.
  */
-fun isRedundantTranslation(original: String, translation: String?, pronunciation: String? = null): Boolean {
+fun isLikelyRomanization(original: String, candidate: String, targetLangCode: String = "zh-TW"): Boolean {
+    val trimmed = candidate.trim()
+    if (trimmed.isEmpty()) return true
+    if (containsCjkHan(trimmed)) return false
+
+    val hasLatinLetters = trimmed.any { it in 'A'..'Z' || it in 'a'..'z' }
+    if (!hasLatinLetters) return false
+
+    val origHasEastAsian = containsEastAsianNonLatin(original)
+    // When Chinese translation is expected and original is Korean/Japanese/Chinese,
+    // a purely Latin string without any CJK characters is romanization or untranslated text, not a Chinese translation.
+    if (origHasEastAsian && targetLangCode.startsWith("zh", ignoreCase = true)) {
+        return true
+    }
+
+    // Even outside Chinese target mode, reject classic hyphenated syllable romanization (e.g. "Bbang-ya", "sa-rang-hae")
+    val hyphenSyllableRegex = Regex("""\b[A-Za-z]{1,6}(-[A-Za-z]{1,6})+\b""")
+    if (origHasEastAsian && hyphenSyllableRegex.containsMatchIn(trimmed)) {
+        return true
+    }
+    return false
+}
+
+/**
+ * Returns true when a candidate translation line is blank, duplicates the original lyric
+ * after stripping whitespace/punctuation/casing, matches pronunciation, or is romanization.
+ */
+fun isRedundantTranslation(
+    original: String,
+    translation: String?,
+    pronunciation: String? = null,
+    targetLangCode: String = "zh-TW"
+): Boolean {
     val trans = translation?.trim().orEmpty()
     if (trans.isEmpty()) return true
     val normOrig = original.filter { it.isLetterOrDigit() }.lowercase()
@@ -27,6 +71,7 @@ fun isRedundantTranslation(original: String, translation: String?, pronunciation
         val normPron = pronunciation.filter { it.isLetterOrDigit() }.lowercase()
         if (normPron.isNotEmpty() && normPron == normTrans) return true
     }
+    if (isLikelyRomanization(original, trans, targetLangCode)) return true
     return false
 }
 

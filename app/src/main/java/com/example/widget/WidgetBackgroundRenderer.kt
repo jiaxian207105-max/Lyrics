@@ -22,11 +22,108 @@ import kotlin.math.roundToInt
  */
 object WidgetBackgroundRenderer {
 
-    @Volatile
-    private var lastCacheKey: String? = null
+    private val bgCacheLock = Any()
+    private val bgLruCache = object : LinkedHashMap<String, Bitmap>(10, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean = size > 8
+    }
 
-    @Volatile
-    private var lastCachedBitmap: Bitmap? = null
+    private fun getCachedBg(key: String): Bitmap? = synchronized(bgCacheLock) {
+        bgLruCache[key]?.takeIf { !it.isRecycled }
+    }
+
+    private fun putCachedBg(key: String, bmp: Bitmap) = synchronized(bgCacheLock) {
+        bgLruCache[key] = bmp
+    }
+
+    /**
+     * Renders a per-instance widget background for one of the 4 instance theme colors:
+     * COVER (blurred album art), DARK (deep tinted obsidian), PINK_YELLOW (vibrant coral-pink to gold),
+     * or LIGHT (warm ivory card).
+     */
+    fun renderInstanceBackground(
+        themeColor: WidgetInstanceThemeColor,
+        cornerRadiusDp: Float,
+        widthDp: Int,
+        heightDp: Int,
+        coverBitmap: Bitmap?,
+        coverVersion: Int
+    ): Bitmap {
+        val safeW = widthDp.coerceIn(110, 480)
+        val safeH = heightDp.coerceIn(44, 480)
+        val scale = (360f / max(safeW, safeH).toFloat()).coerceIn(0.65f, 1.35f)
+        val pxW = (safeW * scale).roundToInt().coerceIn(120, 420)
+        val pxH = (safeH * scale).roundToInt().coerceIn(48, 420)
+        val radiusPx = (cornerRadiusDp.coerceIn(0f, 36f) * scale).coerceAtMost(minOf(pxW, pxH) / 2f)
+        val validCover = coverBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+        val coverKey = if (validCover != null && themeColor == WidgetInstanceThemeColor.COVER) coverVersion else 0
+        val cacheKey = "inst|${themeColor.name}|${cornerRadiusDp.roundToInt()}|${pxW}x${pxH}|$coverKey"
+
+        getCachedBg(cacheKey)?.let { return it }
+
+        val out = Bitmap.createBitmap(pxW, pxH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val rect = RectF(0f, 0f, pxW.toFloat(), pxH.toFloat())
+
+        when (themeColor) {
+            WidgetInstanceThemeColor.COVER -> {
+                drawAlbumBlur(canvas, rect, radiusPx, 255, validCover, scrimFactor = 0.14f)
+            }
+            WidgetInstanceThemeColor.DARK -> {
+                drawGradientCard(
+                    canvas, rect, radiusPx, 245,
+                    intArrayOf(
+                        Color.parseColor("#131520"),
+                        Color.parseColor("#1C1F2E"),
+                        Color.parseColor("#11131B")
+                    )
+                )
+                drawSoftOrb(canvas, rect, radiusPx, pxW * 0.85f, pxH * 0.18f, max(pxW, pxH) * 0.55f, Color.parseColor("#5C6BC0"), 42)
+            }
+            WidgetInstanceThemeColor.PINK_YELLOW -> {
+                drawGradientCard(
+                    canvas, rect, radiusPx, 255,
+                    intArrayOf(
+                        Color.parseColor("#E94E89"),
+                        Color.parseColor("#F78E69"),
+                        Color.parseColor("#F5C451")
+                    )
+                )
+                drawSoftOrb(canvas, rect, radiusPx, pxW * 0.16f, pxH * 0.22f, max(pxW, pxH) * 0.62f, Color.parseColor("#FF4F93"), 95)
+                drawSoftOrb(canvas, rect, radiusPx, pxW * 0.86f, pxH * 0.84f, max(pxW, pxH) * 0.58f, Color.parseColor("#FFE066"), 85)
+            }
+            WidgetInstanceThemeColor.LIGHT -> {
+                drawGradientCard(
+                    canvas, rect, radiusPx, 252,
+                    intArrayOf(
+                        Color.parseColor("#FCF9F4"),
+                        Color.parseColor("#F4EEE4"),
+                        Color.parseColor("#EAE2D6")
+                    )
+                )
+            }
+        }
+
+        // Subtle inner glass hairline border for polished widget framing
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = max(1f, scale * 1.1f)
+            color = if (themeColor == WidgetInstanceThemeColor.LIGHT) {
+                Color.argb(28, 24, 24, 27)
+            } else {
+                Color.argb(42, 255, 255, 255)
+            }
+        }
+        val inset = borderPaint.strokeWidth * 0.5f
+        canvas.drawRoundRect(
+            RectF(inset, inset, pxW - inset, pxH - inset),
+            (radiusPx - inset).coerceAtLeast(0f),
+            (radiusPx - inset).coerceAtLeast(0f),
+            borderPaint
+        )
+
+        putCachedBg(cacheKey, out)
+        return out
+    }
 
     fun renderBackground(
         theme: WidgetThemeStyle,
@@ -41,7 +138,6 @@ object WidgetBackgroundRenderer {
 
         val safeW = widthDp.coerceIn(110, 460)
         val safeH = heightDp.coerceIn(44, 460)
-        // Render at modest pixel budget (~220–380px) to stay lightweight over RemoteViews IPC
         val scale = (360f / max(safeW, safeH).toFloat()).coerceIn(0.65f, 1.35f)
         val pxW = (safeW * scale).roundToInt().coerceIn(120, 420)
         val pxH = (safeH * scale).roundToInt().coerceIn(48, 420)
@@ -52,10 +148,7 @@ object WidgetBackgroundRenderer {
         val coverKey = if (validCover != null) coverVersion else 0
         val cacheKey = "${theme.name}|$opacityBucket|${cornerRadiusDp.roundToInt()}|${pxW}x${pxH}|$coverKey"
 
-        val existing = lastCachedBitmap
-        if (cacheKey == lastCacheKey && existing != null && !existing.isRecycled) {
-            return existing
-        }
+        getCachedBg(cacheKey)?.let { return it }
 
         val out = Bitmap.createBitmap(pxW, pxH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
@@ -114,29 +207,30 @@ object WidgetBackgroundRenderer {
             WidgetThemeStyle.TRANSPARENT -> return null
         }
 
-        lastCacheKey = cacheKey
-        lastCachedBitmap = out
+        putCachedBg(cacheKey, out)
         return out
     }
 
     /**
-     * Renders either a rounded-corner album cover thumbnail or a rotating classic vinyl disc with
-     * grooves, rotated real cover art label, and optional metallic tonearm for RemoteViews widgets.
+     * Renders either a rounded-corner album cover thumbnail or a studio-grade rotating vinyl disc
+     * with 16 fine micro-grooves, anisotropic diagonal specular sheen, real circular album-art
+     * center label with metallic spindle pin, and an optional multi-part metallic tonearm.
      */
     fun renderCoverOrVinylThumb(
         coverBitmap: Bitmap?,
         isVinyl: Boolean,
-        sizePx: Int = 144,
+        sizePx: Int = 168,
         rotationDeg: Float = 0f,
         drawTonearm: Boolean = false
     ): Bitmap {
-        val sz = sizePx.coerceIn(72, 240)
+        val sz = sizePx.coerceIn(72, 260)
         val out = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         val validCover = coverBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
 
         if (!isVinyl) {
-            val rect = RectF(0f, 0f, sz.toFloat(), sz.toFloat())
+            val pad = sz * 0.03f
+            val rect = RectF(pad, pad, sz - pad, sz - pad)
             val corner = sz * 0.18f
             if (validCover != null) {
                 val scaled = Bitmap.createScaledBitmap(validCover, sz, sz, true)
@@ -156,49 +250,105 @@ object WidgetBackgroundRenderer {
                 }
                 canvas.drawRoundRect(rect, corner, corner, fallback)
             }
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = max(1.2f, sz * 0.012f)
+                color = Color.argb(65, 255, 255, 255)
+            }
+            canvas.drawRoundRect(rect, corner, corner, borderPaint)
             return out
         }
 
-        // Rotating vinyl disc aesthetic
-        val cx = sz / 2f
-        val cy = sz / 2f
-        val r = sz / 2f - 4f
+        // Studio-grade rotating vinyl disc
+        val cx = sz * 0.48f
+        val cy = sz * 0.51f
+        val r = sz * 0.44f
 
-        canvas.save()
-        canvas.rotate(rotationDeg % 360f, cx, cy)
+        // Soft ambient drop shadow beneath record
+        val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(
+                cx + sz * 0.015f, cy + sz * 0.025f, r * 1.07f,
+                intArrayOf(Color.argb(125, 0, 0, 0), Color.argb(55, 0, 0, 0), Color.TRANSPARENT),
+                floatArrayOf(0.76f, 0.90f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawCircle(cx + sz * 0.015f, cy + sz * 0.025f, r * 1.07f, shadowPaint)
 
+        // Base deep obsidian vinyl surface
         val discPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
                 cx, cy, r,
-                intArrayOf(Color.parseColor("#2A2A32"), Color.parseColor("#0B0B0F"), Color.parseColor("#1F1F26")),
-                floatArrayOf(0f, 0.72f, 1f),
+                intArrayOf(
+                    Color.parseColor("#1D1D23"),
+                    Color.parseColor("#0B0B0E"),
+                    Color.parseColor("#18181E"),
+                    Color.parseColor("#09090C"),
+                    Color.parseColor("#22222A")
+                ),
+                floatArrayOf(0f, 0.48f, 0.72f, 0.91f, 1f),
                 Shader.TileMode.CLAMP
             )
         }
         canvas.drawCircle(cx, cy, r, discPaint)
 
-        // Subtle specular sheen + vinyl grooves
-        val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        // 16 fine concentric micro-grooves
+        val groovePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = max(0.75f, sz * 0.0045f)
+        }
+        for (i in 0 until 16) {
+            val frac = 0.55f + (i / 15f) * 0.40f
+            val alpha = when {
+                i % 4 == 0 -> 38
+                i % 2 == 0 -> 20
+                else -> 12
+            }
+            groovePaint.color = Color.argb(alpha, 255, 255, 255)
+            canvas.drawCircle(cx, cy, r * frac, groovePaint)
+        }
+
+        // Fixed studio anisotropic diagonal bowtie specular sheen (realistic vinyl light sweep!)
+        val sheenRect = RectF(cx - r * 0.76f, cy - r * 0.76f, cx + r * 0.76f, cy + r * 0.76f)
+        val sheenArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = r * 0.36f
+            strokeCap = Paint.Cap.BUTT
             shader = LinearGradient(
                 cx - r, cy - r, cx + r, cy + r,
-                intArrayOf(Color.argb(38, 255, 255, 255), Color.TRANSPARENT, Color.argb(28, 255, 255, 255)),
+                intArrayOf(
+                    Color.argb(56, 255, 255, 255),
+                    Color.argb(12, 255, 255, 255),
+                    Color.argb(46, 255, 255, 255)
+                ),
                 floatArrayOf(0f, 0.5f, 1f),
                 Shader.TileMode.CLAMP
             )
         }
-        canvas.drawCircle(cx, cy, r, sheenPaint)
+        canvas.drawArc(sheenRect, -62f, 44f, false, sheenArcPaint)
+        canvas.drawArc(sheenRect, 118f, 44f, false, sheenArcPaint)
 
-        val groovePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        // Crisp beveled outer rim highlight
+        val outerBevelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = max(1f, sz * 0.01f)
-            color = Color.argb(36, 255, 255, 255)
+            strokeWidth = max(1.2f, sz * 0.01f)
+            color = Color.argb(85, 255, 255, 255)
         }
-        listOf(0.90f, 0.80f, 0.70f, 0.60f).forEach { f ->
-            canvas.drawCircle(cx, cy, r * f, groovePaint)
-        }
+        canvas.drawCircle(cx, cy, r - outerBevelPaint.strokeWidth * 0.5f, outerBevelPaint)
 
-        // Center real album cover circle
-        val labelRadius = r * 0.50f
+        // Rotating center label & inner groove marks
+        canvas.save()
+        canvas.rotate(rotationDeg % 360f, cx, cy)
+
+        // Subtle label drop ring
+        val labelRadius = r * 0.47f
+        val labelRingShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = max(2.2f, sz * 0.018f)
+            color = Color.argb(140, 0, 0, 0)
+        }
+        canvas.drawCircle(cx, cy, labelRadius + labelRingShadow.strokeWidth * 0.4f, labelRingShadow)
+
         if (validCover != null) {
             val diam = (labelRadius * 2f).roundToInt().coerceAtLeast(16)
             val scaled = Bitmap.createScaledBitmap(validCover, diam, diam, true)
@@ -214,60 +364,127 @@ object WidgetBackgroundRenderer {
             if (scaled !== validCover) scaled.recycle()
         } else {
             val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#5B4B8A")
+                shader = RadialGradient(
+                    cx, cy, labelRadius,
+                    intArrayOf(Color.parseColor("#E12D63"), Color.parseColor("#5B3A70")),
+                    null,
+                    Shader.TileMode.CLAMP
+                )
             }
             canvas.drawCircle(cx, cy, labelRadius, labelPaint)
         }
 
-        // Spindle rim & hole
+        // Embossed inner label border
         val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = max(1.5f, sz * 0.015f)
-            color = Color.argb(140, 255, 255, 255)
+            strokeWidth = max(1.2f, sz * 0.011f)
+            color = Color.argb(160, 255, 246, 236)
         }
         canvas.drawCircle(cx, cy, labelRadius, rimPaint)
-
-        val spindlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#0B0B0F")
-        }
-        canvas.drawCircle(cx, cy, r * 0.11f, spindlePaint)
         canvas.restore()
 
-        // Optional metallic tonearm anchored top-right
+        // Brushed metallic center spindle hub & pin
+        val spindleRecess = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0D0D12")
+        }
+        canvas.drawCircle(cx, cy, r * 0.125f, spindleRecess)
+
+        val spindleRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = max(1.2f, sz * 0.01f)
+            color = Color.argb(185, 224, 228, 238)
+        }
+        canvas.drawCircle(cx, cy, r * 0.125f, spindleRing)
+
+        val spindlePin = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(
+                cx - r * 0.02f, cy - r * 0.02f, r * 0.065f,
+                intArrayOf(Color.parseColor("#FFFFFF"), Color.parseColor("#9DA3B2")),
+                null,
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawCircle(cx, cy, r * 0.055f, spindlePin)
+
+        // Multi-part brushed metallic tonearm anchored top-right (gimbal + counterweight + curved arm + headshell + stylus)
         if (drawTonearm) {
             val pivotX = sz * 0.86f
-            val pivotY = sz * 0.15f
-            val elbowX = sz * 0.82f
-            val elbowY = sz * 0.44f
-            val tipX = sz * 0.70f
-            val tipY = sz * 0.58f
+            val pivotY = sz * 0.17f
+            val counterX = sz * 0.89f
+            val counterY = sz * 0.07f
+            val elbowX = sz * 0.84f
+            val elbowY = sz * 0.45f
+            val headX = sz * 0.72f
+            val headY = sz * 0.60f
+            val tipX = sz * 0.67f
+            val tipY = sz * 0.65f
 
+            // Tonearm soft drop shadow
             val armShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeCap = Paint.Cap.ROUND
-                strokeWidth = max(3f, sz * 0.032f)
-                color = Color.argb(90, 0, 0, 0)
+                strokeWidth = max(3.2f, sz * 0.03f)
+                color = Color.argb(95, 0, 0, 0)
             }
-            canvas.drawLine(pivotX + 1.5f, pivotY + 2f, elbowX + 1.5f, elbowY + 2f, armShadow)
-            canvas.drawLine(elbowX + 1.5f, elbowY + 2f, tipX + 1.5f, tipY + 2f, armShadow)
+            canvas.drawLine(pivotX + 2f, pivotY + 2.5f, elbowX + 2f, elbowY + 2.5f, armShadow)
+            canvas.drawLine(elbowX + 2f, elbowY + 2.5f, headX + 2f, headY + 2.5f, armShadow)
 
+            // Counterweight cylinder behind pivot
+            val counterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                strokeWidth = max(4.5f, sz * 0.044f)
+                color = Color.parseColor("#7D8291")
+            }
+            canvas.drawLine(pivotX, pivotY, counterX, counterY, counterPaint)
+
+            // Curved brushed-silver tonearm shaft
             val armPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeCap = Paint.Cap.ROUND
-                strokeWidth = max(2.5f, sz * 0.025f)
-                color = Color.parseColor("#E8EAF0")
+                strokeWidth = max(2.4f, sz * 0.024f)
+                shader = LinearGradient(
+                    pivotX, pivotY, headX, headY,
+                    intArrayOf(Color.parseColor("#F5F7FA"), Color.parseColor("#B8BECB"), Color.parseColor("#E6EAF2")),
+                    null,
+                    Shader.TileMode.CLAMP
+                )
             }
             canvas.drawLine(pivotX, pivotY, elbowX, elbowY, armPaint)
-            canvas.drawLine(elbowX, elbowY, tipX, tipY, armPaint)
+            canvas.drawLine(elbowX, elbowY, headX, headY, armPaint)
 
-            val pivotBase = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#D4D8E2")
+            // Angled dark headshell cartridge + tiny silver stylus tip
+            val headshellPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                strokeWidth = max(4.2f, sz * 0.042f)
+                color = Color.parseColor("#2A2D38")
             }
-            canvas.drawCircle(pivotX, pivotY, sz * 0.065f, pivotBase)
-            val pivotCenter = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#2A2E38")
+            canvas.drawLine(headX, headY, tipX, tipY, headshellPaint)
+
+            val stylusHighlight = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#F4F6FA")
             }
-            canvas.drawCircle(pivotX, pivotY, sz * 0.028f, pivotCenter)
+            canvas.drawCircle(tipX, tipY, max(1.6f, sz * 0.013f), stylusHighlight)
+
+            // Gimbal pivot base ring + metallic cap
+            val gimbalOuter = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = RadialGradient(
+                    pivotX - sz * 0.015f, pivotY - sz * 0.015f, sz * 0.082f,
+                    intArrayOf(Color.parseColor("#ECEFF5"), Color.parseColor("#8A909E"), Color.parseColor("#3E4352")),
+                    null,
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawCircle(pivotX, pivotY, sz * 0.078f, gimbalOuter)
+            val gimbalInner = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#232732")
+            }
+            canvas.drawCircle(pivotX, pivotY, sz * 0.042f, gimbalInner)
+            val gimbalPin = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#E8ECF4")
+            }
+            canvas.drawCircle(pivotX, pivotY, sz * 0.018f, gimbalPin)
         }
         return out
     }

@@ -6,18 +6,28 @@ import com.example.data.lyrics.LyricsParser
 import com.example.data.model.ChineseConversionMode
 import com.example.data.model.DisplayPreferences
 import com.example.data.model.LyricSourceConfig
+import com.example.data.model.LyricLine
+import com.example.data.model.LyricSyllable
 import com.example.data.model.LyricsProviderFilter
+import com.example.data.model.isRedundantTranslation
 import com.example.data.remote.BetterLyricsProvider
 import com.example.data.remote.BiniLyricsProvider
 import com.example.data.remote.MultiSourceLyricsProvider
+import com.example.engine.LyricsEngine
+import com.example.widget.WidgetInstanceConfig
+import com.example.widget.WidgetInstanceConfigStore
+import com.example.widget.WidgetInstanceCoverStyle
+import com.example.widget.WidgetInstanceThemeColor
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 
 @RunWith(RobolectricTestRunner::class)
 class PdfAcceptanceTest {
@@ -274,5 +284,144 @@ class PdfAcceptanceTest {
             }
         }
         println("===== PDF ACCEPTANCE LIVE REPORT END =====")
+    }
+
+    @Test
+    fun strictLineTiming_neverJumpsEarlyBeforeWordOrInstrumentalEndMs() {
+        val wordLines = listOf(
+            LyricLine(
+                startMs = 1000L,
+                endMs = 5000L,
+                text = "在這座城市遺失了你",
+                syllables = listOf(
+                    LyricSyllable("在這座", 1000L, 2800L),
+                    LyricSyllable("城市遺失了你", 2800L, 5200L)
+                )
+            ),
+            LyricLine(
+                startMs = 4800L, // overlaps line 0's final syllable endMs (5200ms)
+                endMs = 8200L,
+                text = "而我還停留在原地",
+                syllables = listOf(
+                    LyricSyllable("而我還停留在原地", 4800L, 8200L)
+                )
+            )
+        )
+        assertEquals(5200L, LyricsEngine.effectiveLineEndMs(wordLines[0]))
+        // Even after line 1's startMs (4800), must hold line 0 until 5200ms!
+        assertEquals(0, LyricsEngine.resolveLineIndex(wordLines, 4900L, currentIndex = 0))
+        assertEquals(0, LyricsEngine.resolveLineIndex(wordLines, 5199L, currentIndex = 0))
+        assertEquals(1, LyricsEngine.resolveLineIndex(wordLines, 5200L, currentIndex = 0))
+
+        // Instrumental interlude ♪ must also hold until its full endMs (21000ms)
+        val instrumentalLines = listOf(
+            LyricLine(startMs = 0L, endMs = 21000L, text = "♪"),
+            LyricLine(startMs = 20400L, endMs = 25000L, text = "第一句歌詞")
+        )
+        assertEquals(0, LyricsEngine.resolveLineIndex(instrumentalLines, 20500L, currentIndex = 0))
+        assertEquals(0, LyricsEngine.resolveLineIndex(instrumentalLines, 20999L, currentIndex = 0))
+        assertEquals(1, LyricsEngine.resolveLineIndex(instrumentalLines, 21000L, currentIndex = 0))
+    }
+
+    @Test
+    fun translationFilter_rejectsRomanization_andTtmlPicksChineseOnly() {
+        // Romanization / pronunciation MUST be rejected as translation
+        assertTrue(isRedundantTranslation("빵야", "Bbang-ya", targetLangCode = "zh-TW"))
+        assertTrue(isRedundantTranslation("안녕하세요", "An-nyeong-ha-se-yo", targetLangCode = "zh-TW"))
+        assertTrue(isRedundantTranslation("ありがとう", "Arigatou", targetLangCode = "zh-TW"))
+
+        // Real Traditional Chinese translations MUST be accepted
+        assertFalse(isRedundantTranslation("빵야", "砰呀", targetLangCode = "zh-TW"))
+        assertFalse(isRedundantTranslation("안녕하세요", "你好", targetLangCode = "zh-TW"))
+
+        // TTML containing romanization + zh-Hans + zh-Hant must strictly pick zh-Hant
+        val multiLangTtml = """
+            <tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="Word">
+              <head>
+                <metadata>
+                  <iTunesMetadata>
+                    <translations>
+                      <translation type="subtitle" xml:lang="ko-Latn">
+                        <text for="L1">Bbang-ya</text>
+                      </translation>
+                      <translation type="subtitle" xml:lang="zh-Hans">
+                        <text for="L1">砰呀简体</text>
+                      </translation>
+                      <translation type="subtitle" xml:lang="zh-Hant">
+                        <text for="L1">砰呀繁體</text>
+                      </translation>
+                    </translations>
+                  </iTunesMetadata>
+                </metadata>
+              </head>
+              <body><div>
+                <p begin="00:01.000" end="00:03.000" itunes:key="L1"><span begin="00:01.000" end="00:03.000">빵야</span></p>
+              </div></body>
+            </tt>
+        """.trimIndent()
+        val parsed = LyricifyFormatDecoders.parseTtmlDocumentEntries(multiLangTtml)
+        assertEquals(1, parsed.size)
+        assertEquals("砰呀繁體", parsed[0].translation)
+
+        // TTML containing ONLY ko-Latn romanization must NOT expose it as translation
+        val romanOnlyTtml = """
+            <tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="Word">
+              <head>
+                <metadata>
+                  <iTunesMetadata>
+                    <translations>
+                      <translation type="subtitle" xml:lang="ko-Latn">
+                        <text for="L1">Bbang-ya</text>
+                      </translation>
+                    </translations>
+                  </iTunesMetadata>
+                </metadata>
+              </head>
+              <body><div>
+                <p begin="00:01.000" end="00:03.000" itunes:key="L1"><span begin="00:01.000" end="00:03.000">빵야</span></p>
+              </div></body>
+            </tt>
+        """.trimIndent()
+        val romanParsed = LyricifyFormatDecoders.parseTtmlDocumentEntries(romanOnlyTtml)
+        assertEquals(1, romanParsed.size)
+        assertNull("Romanization-only TTML translation must not leak into translation field", romanParsed[0].translation)
+    }
+
+    @Test
+    fun perInstanceWidgetConfig_isIndependentAndCleanedUpOnDelete() {
+        val context = RuntimeEnvironment.getApplication()
+        val idA = 9001
+        val idB = 9002
+
+        val cfgA = WidgetInstanceConfig(
+            showLyrics = true,
+            showRefreshButton = true,
+            showTranslation = true,
+            themeColor = WidgetInstanceThemeColor.PINK_YELLOW,
+            coverStyle = WidgetInstanceCoverStyle.VINYL
+        )
+        val cfgB = WidgetInstanceConfig(
+            showLyrics = false,
+            showRefreshButton = false,
+            showTranslation = false,
+            themeColor = WidgetInstanceThemeColor.LIGHT,
+            coverStyle = WidgetInstanceCoverStyle.IMAGE
+        )
+
+        WidgetInstanceConfigStore.save(context, idA, cfgA)
+        WidgetInstanceConfigStore.save(context, idB, cfgB)
+
+        assertTrue(WidgetInstanceConfigStore.hasSaved(context, idA))
+        assertTrue(WidgetInstanceConfigStore.hasSaved(context, idB))
+        assertEquals(cfgA, WidgetInstanceConfigStore.get(context, idA))
+        assertEquals(cfgB, WidgetInstanceConfigStore.get(context, idB))
+
+        // Deleting widget A must not affect widget B
+        WidgetInstanceConfigStore.delete(context, idA)
+        assertFalse(WidgetInstanceConfigStore.hasSaved(context, idA))
+        assertTrue(WidgetInstanceConfigStore.hasSaved(context, idB))
+        assertEquals(cfgB, WidgetInstanceConfigStore.get(context, idB))
+
+        WidgetInstanceConfigStore.delete(context, idB)
     }
 }

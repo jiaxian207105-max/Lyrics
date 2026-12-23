@@ -69,5 +69,13 @@ class LyricFlowApp : Application() {
                 LiveLyricsNotificationManager.postOrUpdate(this, state)
             }
         }
+
+        lyricsEngine.registerWidgetVinylTickCallback { state, angleDeg ->
+            if (LyricsAppWidgetProvider.hasSpinningVinylWidgets(this, state)) {
+                runCatching {
+                    LyricsAppWidgetProvider.updateSpinningWidgets(this, state, angleDeg)
+                }
+            }
+        }
     }
 }

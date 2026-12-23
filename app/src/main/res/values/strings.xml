@@ -53,4 +53,7 @@
     <string name="cd_offset_minus">歌詞提前 0.5 秒</string>
     <string name="cd_offset_plus">歌詞延後 0.5 秒</string>
     <string name="cd_chinese_convert">切換繁簡轉換</string>
+    <string name="widget_config_title">小工具設定</string>
+    <string name="cd_widget_refresh">重新整理歌詞</string>
+    <string name="cd_widget_settings">設定此小工具</string>
 </resources>

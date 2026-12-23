@@ -44,6 +44,17 @@
             </intent-filter>
         </activity>
 
+        <!-- Per-Instance Home Screen Widget Configuration Activity -->
+        <activity
+            android:name="com.example.widget.WidgetConfigActivity"
+            android:exported="false"
+            android:label="@string/widget_config_title"
+            android:theme="@style/Theme.MyApplication">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
         <!-- Widget 1: Synced Lyrics Widget -->
         <receiver
             android:name="com.example.widget.LyricsAppWidgetProvider"
@@ -91,6 +102,7 @@
                 <action android:name="com.example.action.LYRIC_PLAY_PAUSE" />
                 <action android:name="com.example.action.LYRIC_PREV_TRACK" />
                 <action android:name="com.example.action.LYRIC_NEXT_TRACK" />
+                <action android:name="com.example.action.LYRIC_REFRESH" />
                 <action android:name="com.example.action.STOP_LIVE_NOTIF" />
             </intent-filter>
         </receiver>

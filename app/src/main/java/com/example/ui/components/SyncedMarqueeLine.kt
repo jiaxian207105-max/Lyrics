@@ -238,6 +238,42 @@ fun SyncedMarqueeLyricLine(
             .fillMaxWidth()
             .clipToBounds()
             .onSizeChanged { containerWidthPx = it.width.toFloat() }
+            .then(
+                if (isOverflowing) {
+                    Modifier
+                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                        .drawWithContent {
+                            drawContent()
+                            val edgePx = 14.dp.toPx().coerceAtMost(size.width * 0.14f)
+                            if (edgePx > 1f) {
+                                // Left fade edge
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        colors = listOf(Color.Transparent, Color.White),
+                                        startX = 0f,
+                                        endX = edgePx
+                                    ),
+                                    topLeft = Offset.Zero,
+                                    size = Size(edgePx, size.height),
+                                    blendMode = BlendMode.DstIn
+                                )
+                                // Right fade edge
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        colors = listOf(Color.White, Color.Transparent),
+                                        startX = size.width - edgePx,
+                                        endX = size.width
+                                    ),
+                                    topLeft = Offset(size.width - edgePx, 0f),
+                                    size = Size(edgePx, size.height),
+                                    blendMode = BlendMode.DstIn
+                                )
+                            }
+                        }
+                } else {
+                    Modifier
+                }
+            )
     ) {
         val scrollLayerModifier = Modifier
             .wrapContentWidth(align = Alignment.Start, unbounded = true)

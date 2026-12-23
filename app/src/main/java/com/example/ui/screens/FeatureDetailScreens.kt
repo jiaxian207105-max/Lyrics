@@ -657,7 +657,7 @@ fun SpinningVinylDiscPreview(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 12_000, easing = LinearEasing),
+            animation = tween(durationMillis = 11_000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "vinyl_rotation"
@@ -668,107 +668,209 @@ fun SpinningVinylDiscPreview(
         contentAlignment = Alignment.Center,
         modifier = modifier.size(size)
     ) {
-        // Rotating disc + circular album art
+        // Stationary vinyl grooves + studio anisotropic diagonal sheen sweep
+        Canvas(modifier = Modifier.fillMaxSize(0.92f)) {
+            val radius = this.size.minDimension / 2f
+            val center = Offset(this.size.width / 2f, this.size.height / 2f)
+            // Deep obsidian vinyl body
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color(0xFF1F1F26),
+                        Color(0xFF0A0A0D),
+                        Color(0xFF191920),
+                        Color(0xFF09090C),
+                        Color(0xFF24242C)
+                    ),
+                    center = center,
+                    radius = radius
+                ),
+                radius = radius,
+                center = center
+            )
+            // 15 fine concentric micro-grooves
+            for (i in 0 until 15) {
+                val frac = 0.56f + (i / 14f) * 0.39f
+                val alpha = when {
+                    i % 4 == 0 -> 0.14f
+                    i % 2 == 0 -> 0.075f
+                    else -> 0.045f
+                }
+                drawCircle(
+                    color = Color.White.copy(alpha = alpha),
+                    radius = radius * frac,
+                    center = center,
+                    style = Stroke(width = 0.65.dp.toPx())
+                )
+            }
+            // Dual anisotropic diagonal specular sheen sweeps
+            val sheenSize = androidx.compose.ui.geometry.Size(radius * 1.54f, radius * 1.54f)
+            val sheenTopLeft = Offset(center.x - sheenSize.width / 2f, center.y - sheenSize.height / 2f)
+            val sheenBrush = Brush.linearGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.20f),
+                    Color.White.copy(alpha = 0.03f),
+                    Color.White.copy(alpha = 0.16f)
+                )
+            )
+            drawArc(
+                brush = sheenBrush,
+                startAngle = -62f,
+                sweepAngle = 44f,
+                useCenter = false,
+                topLeft = sheenTopLeft,
+                size = sheenSize,
+                style = Stroke(width = radius * 0.34f)
+            )
+            drawArc(
+                brush = sheenBrush,
+                startAngle = 118f,
+                sweepAngle = 44f,
+                useCenter = false,
+                topLeft = sheenTopLeft,
+                size = sheenSize,
+                style = Stroke(width = radius * 0.34f)
+            )
+            // Beveled outer rim highlight
+            drawCircle(
+                color = Color.White.copy(alpha = 0.24f),
+                radius = radius - 0.8.dp.toPx(),
+                center = center,
+                style = Stroke(width = 1.dp.toPx())
+            )
+        }
+
+        // Rotating circular real album art center label
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .fillMaxSize(0.92f)
+                .fillMaxSize(0.47f)
                 .graphicsLayer { rotationZ = effectiveAngle }
+                .clip(CircleShape)
+                .background(accentColor.copy(alpha = 0.65f))
+                .border(1.5.dp, Color(0xFFFFF6EC).copy(alpha = 0.62f), CircleShape)
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val radius = this.size.minDimension / 2f
-                val center = Offset(this.size.width / 2f, this.size.height / 2f)
-                // Glossy dark vinyl base
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0xFF28282E), Color(0xFF101014), Color(0xFF1D1D22)),
-                        center = center,
-                        radius = radius
-                    ),
-                    radius = radius,
-                    center = center
+            if (coverBitmap != null) {
+                Image(
+                    bitmap = coverBitmap,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
                 )
-                // Concentric vinyl grooves
-                val grooveFractions = floatArrayOf(0.92f, 0.84f, 0.76f, 0.68f, 0.60f)
-                for (frac in grooveFractions) {
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.08f),
-                        radius = radius * frac,
-                        center = center,
-                        style = Stroke(width = 1.dp.toPx())
-                    )
-                }
-                // Outer rim highlight
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.16f),
-                    radius = radius - 1.dp.toPx(),
-                    center = center,
-                    style = Stroke(width = 1.dp.toPx())
-                )
-            }
-
-            // Center circular album art label
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .fillMaxSize(0.56f)
-                    .clip(CircleShape)
-                    .background(accentColor.copy(alpha = 0.65f))
-                    .border(1.5.dp, Color(0xFF18181C), CircleShape)
-            ) {
-                if (coverBitmap != null) {
-                    Image(
-                        bitmap = coverBitmap,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Filled.Album,
-                        contentDescription = null,
-                        tint = Color(0xFFFFF1E0),
-                        modifier = Modifier.size(size * 0.24f)
-                    )
-                }
-                // Center spindle hole
-                Box(
-                    modifier = Modifier
-                        .size(size * 0.09f)
-                        .clip(CircleShape)
-                        .background(Color(0xFF121215))
-                        .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+            } else {
+                Icon(
+                    imageVector = Icons.Filled.Album,
+                    contentDescription = null,
+                    tint = Color(0xFFFFF1E0),
+                    modifier = Modifier.size(size * 0.22f)
                 )
             }
         }
 
-        // Metallic silver tonearm overlay on top-right
+        // Stationary metallic center spindle recess & steel pin
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(size * 0.115f)
+                .clip(CircleShape)
+                .background(Color(0xFF0D0D12))
+                .border(1.dp, Color(0xFFE0E4EE).copy(alpha = 0.72f), CircleShape)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(size * 0.048f)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(Color.White, Color(0xFF9DA3B2))
+                        )
+                    )
+            )
+        }
+
+        // Multi-part brushed metallic tonearm (gimbal + counterweight + curved arm + headshell + stylus)
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val pivot = Offset(this.size.width * 0.88f, this.size.height * 0.14f)
-            val elbow = Offset(this.size.width * 0.80f, this.size.height * 0.44f)
-            val needle = Offset(this.size.width * 0.68f, this.size.height * 0.56f)
+            val pivot = Offset(this.size.width * 0.88f, this.size.height * 0.15f)
+            val counter = Offset(this.size.width * 0.91f, this.size.height * 0.06f)
+            val elbow = Offset(this.size.width * 0.84f, this.size.height * 0.44f)
+            val head = Offset(this.size.width * 0.72f, this.size.height * 0.59f)
+            val tip = Offset(this.size.width * 0.67f, this.size.height * 0.64f)
+
+            // Drop shadow
+            val shadowOffset = Offset(1.5.dp.toPx(), 2.dp.toPx())
             drawLine(
-                color = Color(0xFFD6D8E0),
-                start = pivot,
-                end = elbow,
+                color = Color.Black.copy(alpha = 0.36f),
+                start = pivot + shadowOffset,
+                end = elbow + shadowOffset,
+                strokeWidth = 3.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = Color.Black.copy(alpha = 0.36f),
+                start = elbow + shadowOffset,
+                end = head + shadowOffset,
                 strokeWidth = 2.6.dp.toPx(),
                 cap = StrokeCap.Round
             )
+            // Counterweight tail
             drawLine(
-                color = Color(0xFFE8EAF0),
+                color = Color(0xFF7D8291),
+                start = pivot,
+                end = counter,
+                strokeWidth = 4.2.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            // Brushed steel curved arm
+            val armBrush = Brush.linearGradient(
+                colors = listOf(Color(0xFFF5F7FA), Color(0xFFB4BAC8), Color(0xFFE6EAF2)),
+                start = pivot,
+                end = head
+            )
+            drawLine(
+                brush = armBrush,
+                start = pivot,
+                end = elbow,
+                strokeWidth = 2.4.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                brush = armBrush,
                 start = elbow,
-                end = needle,
-                strokeWidth = 2.2.dp.toPx(),
+                end = head,
+                strokeWidth = 2.1.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            // Headshell cartridge & stylus tip
+            drawLine(
+                color = Color(0xFF2B2E3A),
+                start = head,
+                end = tip,
+                strokeWidth = 3.8.dp.toPx(),
                 cap = StrokeCap.Round
             )
             drawCircle(
-                color = Color(0xFFB5B8C4),
-                radius = 4.2.dp.toPx(),
+                color = Color(0xFFF4F6FA),
+                radius = 1.4.dp.toPx(),
+                center = tip
+            )
+            // Gimbal pivot base
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0xFFECEFF5), Color(0xFF8A909E), Color(0xFF3E4352)),
+                    center = pivot,
+                    radius = 5.4.dp.toPx()
+                ),
+                radius = 5.4.dp.toPx(),
                 center = pivot
             )
             drawCircle(
-                color = Color(0xFF2B2D36),
-                radius = 1.6.dp.toPx(),
+                color = Color(0xFF232732),
+                radius = 2.8.dp.toPx(),
+                center = pivot
+            )
+            drawCircle(
+                color = Color(0xFFE8ECF4),
+                radius = 1.1.dp.toPx(),
                 center = pivot
             )
         }

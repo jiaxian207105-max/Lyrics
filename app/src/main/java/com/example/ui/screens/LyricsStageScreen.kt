@@ -8,6 +8,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -85,9 +86,13 @@ import androidx.compose.ui.Modifier
 import android.os.Build
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -350,18 +355,6 @@ fun LyricsStageScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.weight(1f)
                         ) {
-                            if (onBack != null) {
-                                IconButton(
-                                    onClick = onBack,
-                                    modifier = Modifier.testTag("stage_back_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                        contentDescription = "返回首頁",
-                                        tint = Color.White
-                                    )
-                                }
-                            }
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
                                 color = Color.White.copy(alpha = 0.14f),
@@ -402,7 +395,9 @@ fun LyricsStageScreen(
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = Color.White,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .basicMarquee(iterations = Int.MAX_VALUE)
                                 )
                                 Text(
                                     text = state.displayArtist,
@@ -414,23 +409,56 @@ fun LyricsStageScreen(
                             }
                         }
 
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
 
-                        // Compact Top-Right Time Offset indicator + optional Refresh + Settings (Page 9 spec)
+                        // Single Top-Right Time Offset control (-0.5s / value / +0.5s) + optional Refresh + Settings
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             val totalOffsetMs = prefs.lyricOffsetMs + prefs.globalLyricDelayMs
                             val offsetSecLabel = if (totalOffsetMs == 0L) "0.0s" else "%+.1fs".format(totalOffsetMs / 1000f)
                             Surface(
                                 shape = RoundedCornerShape(50),
                                 color = Color.White.copy(alpha = 0.14f),
+                                border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.18f)),
                                 modifier = Modifier.testTag("stage_offset_badge")
                             ) {
-                                Text(
-                                    text = offsetSecLabel,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = Color(0xFFFFF1E0),
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp))
+                                            .clickable { onAdjustOffset(-500L) }
+                                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                                            .testTag("offset_minus_button")
+                                    ) {
+                                        Text(
+                                            text = "-0.5s",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = Color.White.copy(alpha = 0.90f)
+                                        )
+                                    }
+                                    Text(
+                                        text = offsetSecLabel,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                        color = Color(0xFFFFF1E0),
+                                        modifier = Modifier.padding(horizontal = 2.dp)
+                                    )
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp))
+                                            .clickable { onAdjustOffset(500L) }
+                                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                                            .testTag("offset_plus_button")
+                                    ) {
+                                        Text(
+                                            text = "+0.5s",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = Color.White.copy(alpha = 0.90f)
+                                        )
+                                    }
+                                }
                             }
 
                             if (prefs.showRefreshButtonOnStage) {
@@ -592,14 +620,6 @@ fun LyricsStageScreen(
                         else -> Color.White.copy(alpha = 0.5f)
                     }
                 )
-                if (state.preferences.lyricOffsetMs != 0L) {
-                    val sec = state.preferences.lyricOffsetMs / 1000f
-                    val sign = if (sec > 0f) "+" else ""
-                    StatusTagPill(
-                        text = "偏移 ${sign}${"%.1f".format(sec)}s",
-                        dotColor = secondaryColor
-                    )
-                }
             }
 
             Spacer(modifier = Modifier.height(6.dp))
@@ -662,10 +682,39 @@ fun LyricsStageScreen(
                 } else {
                     LazyColumn(
                         state = listState,
-                        contentPadding = PaddingValues(vertical = 36.dp),
+                        contentPadding = PaddingValues(vertical = 42.dp),
                         verticalArrangement = Arrangement.spacedBy(prefs.stageLineSpacing.spacingDp.dp),
                         modifier = Modifier
                             .fillMaxSize()
+                            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                            .drawWithContent {
+                                drawContent()
+                                val fadePx = 42.dp.toPx().coerceAtMost(size.height * 0.22f)
+                                if (fadePx > 1f) {
+                                    // Top soft edge fade
+                                    drawRect(
+                                        brush = Brush.verticalGradient(
+                                            colors = listOf(Color.Transparent, Color.White),
+                                            startY = 0f,
+                                            endY = fadePx
+                                        ),
+                                        topLeft = Offset.Zero,
+                                        size = Size(size.width, fadePx),
+                                        blendMode = BlendMode.DstIn
+                                    )
+                                    // Bottom soft edge fade
+                                    drawRect(
+                                        brush = Brush.verticalGradient(
+                                            colors = listOf(Color.White, Color.Transparent),
+                                            startY = size.height - fadePx,
+                                            endY = size.height
+                                        ),
+                                        topLeft = Offset(0f, size.height - fadePx),
+                                        size = Size(size.width, fadePx),
+                                        blendMode = BlendMode.DstIn
+                                    )
+                                }
+                            }
                             .testTag("lyrics_scroll_list")
                     ) {
                         itemsIndexed(lines, key = { idx, line -> "${idx}_${line.startMs}_${line.isInstrumental}" }) { index, line ->
@@ -997,39 +1046,45 @@ fun LyricsStageScreen(
                         onDismissRequest = { showTranslateMenu = false }
                     ) {
                         DropdownMenuItem(
-                            text = { Text(if (prefs.showTranslation) "隱藏翻譯行" else "顯示翻譯行") },
+                            text = {
+                                Text(
+                                    when {
+                                        prefs.showTranslation && state.hasAnyTranslation -> "隱藏翻譯"
+                                        prefs.showTranslation && !state.hasAnyTranslation -> "翻譯為繁體中文"
+                                        else -> "顯示翻譯"
+                                    }
+                                )
+                            },
                             onClick = {
                                 showTranslateMenu = false
-                                onShowTranslationChange(!prefs.showTranslation)
+                                if (prefs.showTranslation && state.hasAnyTranslation) {
+                                    onShowTranslationChange(false)
+                                } else {
+                                    onShowTranslationChange(true)
+                                    if (!state.hasAnyTranslation) {
+                                        onTranslateLyrics(TranslationLanguage.ZH_TW)
+                                    }
+                                }
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text(if (prefs.stageShowPronunciation) "關閉發音／羅馬拼音" else "開啟發音／羅馬拼音（BetterLyrics 預設關）") },
+                            text = { Text(if (prefs.stageShowPronunciation) "關閉發音" else "顯示發音（預設關）") },
                             onClick = {
                                 showTranslateMenu = false
                                 onStageShowPronunciationChange(!prefs.stageShowPronunciation)
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("繁簡切換（目前：${prefs.chineseMode.label}）") },
+                            text = { Text("簡繁切換（目前：${prefs.chineseMode.label}）") },
                             onClick = {
                                 showTranslateMenu = false
                                 onCycleChineseMode()
                             }
                         )
-                        HorizontalDivider()
-                        TranslationLanguage.entries.forEach { lang ->
-                            DropdownMenuItem(
-                                text = { Text("翻譯為${lang.label}") },
-                                onClick = {
-                                    showTranslateMenu = false
-                                    onTranslateLyrics(lang)
-                                }
-                            )
-                        }
                         if (state.hasAnyTranslation) {
+                            HorizontalDivider()
                             DropdownMenuItem(
-                                text = { Text("移除目前歌詞翻譯") },
+                                text = { Text("清除目前翻譯") },
                                 onClick = {
                                     showTranslateMenu = false
                                     onClearTranslation()
@@ -1107,29 +1162,11 @@ fun LyricsStageScreen(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.Center
                     ) {
-                        Surface(
-                            onClick = { onAdjustOffset(-500L) },
-                            shape = RoundedCornerShape(14.dp),
-                            color = Color.White.copy(alpha = 0.14f),
-                            modifier = Modifier.testTag("offset_minus_button")
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp)
-                            ) {
-                                Text(
-                                    text = "-0.5s",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color.White
-                                )
-                            }
-                        }
-
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(24.dp)
                         ) {
                             IconButton(
                                 onClick = onPrevTrack,
@@ -1139,7 +1176,7 @@ fun LyricsStageScreen(
                                     imageVector = Icons.Filled.SkipPrevious,
                                     contentDescription = stringResource(R.string.cd_prev_track),
                                     tint = Color.White,
-                                    modifier = Modifier.size(30.dp)
+                                    modifier = Modifier.size(32.dp)
                                 )
                             }
 
@@ -1150,13 +1187,13 @@ fun LyricsStageScreen(
                                     contentColor = Color(0xFF141521)
                                 ),
                                 modifier = Modifier
-                                    .size(56.dp)
+                                    .size(58.dp)
                                     .testTag("play_pause_button")
                             ) {
                                 Icon(
                                     imageVector = if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                                     contentDescription = stringResource(R.string.cd_play_pause),
-                                    modifier = Modifier.size(30.dp)
+                                    modifier = Modifier.size(32.dp)
                                 )
                             }
 
@@ -1168,25 +1205,7 @@ fun LyricsStageScreen(
                                     imageVector = Icons.Filled.SkipNext,
                                     contentDescription = stringResource(R.string.cd_next_track),
                                     tint = Color.White,
-                                    modifier = Modifier.size(30.dp)
-                                )
-                            }
-                        }
-
-                        Surface(
-                            onClick = { onAdjustOffset(500L) },
-                            shape = RoundedCornerShape(14.dp),
-                            color = Color.White.copy(alpha = 0.14f),
-                            modifier = Modifier.testTag("offset_plus_button")
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp)
-                            ) {
-                                Text(
-                                    text = "+0.5s",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color.White
+                                    modifier = Modifier.size(32.dp)
                                 )
                             }
                         }
