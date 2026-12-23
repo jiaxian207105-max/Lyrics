@@ -110,13 +110,55 @@ object LiveLyricsNotificationManager {
         }
     }
 
+    private val CREDIT_METADATA_REGEX = Regex("""^(?:詞|曲|作詞|作曲|編曲|製作人?|演唱|歌手|原唱|混音|錄音|監製|出品|發行|Lyricist|Composer|Arranger)\s*[:：]""", RegexOption.IGNORE_CASE)
+
     /**
-     * Returns the full active lyric line so the Android system UI natively handles
-     * marquee/scrolling in the status bar chip and ticker without app-side slicing.
+     * Formats the notification track header as "歌名 - 歌手" (never injecting artist into lyric slots).
+     */
+    fun formatTrackHeader(state: LyricsPlaybackState): String {
+        val title = state.displayTitle.trim()
+        val artist = state.displayArtist.trim()
+        return when {
+            title.isNotBlank() && artist.isNotBlank() && artist != "選擇歌曲或連結播放器" -> "$title - $artist"
+            title.isNotBlank() -> title
+            else -> "詞韻"
+        }
+    }
+
+    /**
+     * Returns the active lyric line for system status bar / Live Updates display.
+     * Never returns artist metadata or leading lyricist credits ("詞：...") as the lyric body.
      */
     fun resolveSystemScrollText(state: LyricsPlaybackState): String {
         if (state.isCurrentInstrumental) return "♪"
-        return state.displayCurrentLine.trim().ifBlank { "♪" }
+        val activeLine = state.currentLine
+        if (activeLine != null) {
+            if (activeLine.isInstrumental) return "♪"
+            val converted = com.example.data.lyrics.ChineseConverter.convert(
+                activeLine.text,
+                state.preferences.chineseMode
+            ).trim()
+            if (converted.isNotBlank() && !CREDIT_METADATA_REGEX.containsMatchIn(converted)) {
+                return converted
+            }
+            return "♪"
+        }
+        val firstReal = state.document?.lines
+            ?.firstOrNull { !it.isInstrumental && !CREDIT_METADATA_REGEX.containsMatchIn(it.text.trim()) }
+            ?.let { com.example.data.lyrics.ChineseConverter.convert(it.text, state.preferences.chineseMode).trim() }
+        if (!firstReal.isNullOrBlank()) {
+            return if (state.document != null && state.effectivePositionMs < (state.document.lines.firstOrNull()?.startMs ?: 0L)) {
+                "♪"
+            } else {
+                firstReal
+            }
+        }
+        return when {
+            state.isFetchingLyrics -> "正在同步歌詞…"
+            state.document?.formatLabel == "未找到逐字歌詞" -> "未找到逐字歌詞"
+            state.document?.formatLabel == "未找到歌詞" -> "未找到同步歌詞"
+            else -> "♪"
+        }
     }
 
     /**
@@ -180,7 +222,7 @@ object LiveLyricsNotificationManager {
         nextPendingIntent: PendingIntent
     ): android.widget.RemoteViews {
         val views = android.widget.RemoteViews(context.packageName, R.layout.notification_live_lyrics_compact)
-        val trackMeta = "${state.displayTitle} · ${state.displayArtist}".trim()
+        val trackMeta = formatTrackHeader(state)
         views.setTextViewText(R.id.notif_track_meta, trackMeta)
         views.setTextViewText(R.id.notif_current_lyric, highlightedLyric)
         if (secondaryLine.isNotBlank()) {
@@ -189,11 +231,12 @@ object LiveLyricsNotificationManager {
         } else {
             views.setViewVisibility(R.id.notif_next_lyric, android.view.View.GONE)
         }
-        if (coverRounded != null) {
-            views.setImageViewBitmap(R.id.notif_cover, coverRounded)
-        } else {
-            views.setImageViewResource(R.id.notif_cover, R.drawable.ic_lyric_wave)
-        }
+        val effectiveCover = coverRounded ?: com.example.widget.WidgetBackgroundRenderer.renderCoverOrVinylThumb(
+            coverBitmap = null,
+            isVinyl = false,
+            sizePx = 128
+        )
+        views.setImageViewBitmap(R.id.notif_cover, effectiveCover)
         views.setImageViewResource(R.id.notif_btn_play_pause, playPauseIcon)
         val iconTint = android.graphics.Color.parseColor("#FFFDF5")
         views.setInt(R.id.notif_btn_prev, "setColorFilter", iconTint)
@@ -236,19 +279,23 @@ object LiveLyricsNotificationManager {
             views.setViewVisibility(R.id.notif_next_lyric, android.view.View.GONE)
         }
 
-        if (state.preferences.showProgressInNotification && state.durationMs > 0L) {
+        val effectiveDurationMs = state.durationMs
+        if (state.preferences.showProgressInNotification && effectiveDurationMs > 1L) {
             views.setViewVisibility(R.id.notif_progress, android.view.View.VISIBLE)
-            val progressVal = (state.progressFraction * 1000f).toInt().coerceIn(0, 1000)
+            val progressVal = ((state.positionMs.coerceAtLeast(0L).toFloat() / effectiveDurationMs.toFloat()) * 1000f)
+                .toInt()
+                .coerceIn(0, 1000)
             views.setProgressBar(R.id.notif_progress, 1000, progressVal, false)
         } else {
             views.setViewVisibility(R.id.notif_progress, android.view.View.GONE)
         }
 
-        if (coverRounded != null) {
-            views.setImageViewBitmap(R.id.notif_cover, coverRounded)
-        } else {
-            views.setImageViewResource(R.id.notif_cover, R.drawable.ic_lyric_wave)
-        }
+        val effectiveCover = coverRounded ?: com.example.widget.WidgetBackgroundRenderer.renderCoverOrVinylThumb(
+            coverBitmap = null,
+            isVinyl = false,
+            sizePx = 128
+        )
+        views.setImageViewBitmap(R.id.notif_cover, effectiveCover)
         views.setImageViewResource(R.id.notif_btn_play_pause, playPauseIcon)
         val iconTint = android.graphics.Color.parseColor("#FFFDF5")
         views.setInt(R.id.notif_btn_prev, "setColorFilter", iconTint)
@@ -287,15 +334,19 @@ object LiveLyricsNotificationManager {
         } else {
             null
         }
-        val trackSummary = "${state.displayTitle} · ${state.displayArtist}".trim()
+        val trackHeader = formatTrackHeader(state)
 
         val secondaryLyric = when {
             !translation.isNullOrBlank() -> translation
             !nextLyric.isNullOrBlank() -> nextLyric
             else -> null
         }
-        val bodyText = secondaryLyric ?: trackSummary.ifBlank {
-            context.getString(R.string.app_name)
+        val bodyText = buildString {
+            append(currentLyric)
+            if (!secondaryLyric.isNullOrBlank() && secondaryLyric != currentLyric) {
+                append("\n")
+                append(secondaryLyric)
+            }
         }
         val summaryText: String? = null
         val bigBodyText = bodyText
@@ -321,9 +372,9 @@ object LiveLyricsNotificationManager {
             return buildMediaStyleNotification(
                 context = context,
                 state = state,
+                trackHeader = trackHeader,
                 currentLyric = currentLyric,
-                bodyText = bodyText,
-                summaryText = null,
+                highlightedLyric = highlightedLyric,
                 coverSquare = coverSquare,
                 contentPendingIntent = contentPendingIntent,
                 prevPendingIntent = prevPendingIntent,
@@ -337,7 +388,7 @@ object LiveLyricsNotificationManager {
         // Mode 1: Default Live Updates with Custom RemoteViews (album art + word-highlighted lyric + next line + controls)
         if (state.preferences.bluetoothLyricsEnabled) {
             val session = ensureMediaSession(context.applicationContext)
-            updateMediaSessionState(session, state, currentLyric, trackSummary.ifBlank { bodyText }, coverSquare)
+            updateMediaSessionState(session, state, currentLyric, trackHeader, coverSquare)
         } else {
             releaseMediaSession()
         }
@@ -370,9 +421,10 @@ object LiveLyricsNotificationManager {
             return buildNativeLiveUpdateNotification(
                 context = context,
                 state = state,
+                trackHeader = trackHeader,
                 currentLyric = currentLyric,
+                highlightedLyric = highlightedLyric,
                 chipText = currentLyric,
-                bodyText = bodyText,
                 bigBodyText = bigBodyText,
                 summaryText = summaryText,
                 coverSquare = coverSquare,
@@ -387,8 +439,8 @@ object LiveLyricsNotificationManager {
 
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_lyric_wave)
-            .setContentTitle(highlightedLyric)
-            .setContentText(bodyText)
+            .setContentTitle(trackHeader)
+            .setContentText(highlightedLyric)
             .setTicker(currentLyric)
             .setContentIntent(contentPendingIntent)
             .setOngoing(true)
@@ -417,9 +469,9 @@ object LiveLyricsNotificationManager {
     private fun buildMediaStyleNotification(
         context: Context,
         state: LyricsPlaybackState,
+        trackHeader: String,
         currentLyric: String,
-        bodyText: String,
-        summaryText: String?,
+        highlightedLyric: CharSequence,
         coverSquare: Bitmap?,
         contentPendingIntent: PendingIntent,
         prevPendingIntent: PendingIntent,
@@ -429,12 +481,12 @@ object LiveLyricsNotificationManager {
         playPauseLabel: String
     ): Notification {
         val session = ensureMediaSession(context.applicationContext)
-        updateMediaSessionState(session, state, currentLyric, bodyText, coverSquare)
+        updateMediaSessionState(session, state, currentLyric, trackHeader, coverSquare)
 
         val builder = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_lyric_wave)
-            .setContentTitle(currentLyric)
-            .setContentText(bodyText)
+            .setContentTitle(trackHeader)
+            .setContentText(highlightedLyric)
             .setTicker(currentLyric)
             .setContentIntent(contentPendingIntent)
             .setOngoing(state.isPlaying)
@@ -468,10 +520,6 @@ object LiveLyricsNotificationManager {
                     .setMediaSession(session.sessionToken)
                     .setShowActionsInCompactView(0, 1, 2)
             )
-
-        if (summaryText != null) {
-            builder.setSubText(summaryText)
-        }
 
         if (coverSquare != null) {
             builder.setLargeIcon(coverSquare)
@@ -559,9 +607,10 @@ object LiveLyricsNotificationManager {
     private fun buildNativeLiveUpdateNotification(
         context: Context,
         state: LyricsPlaybackState,
+        trackHeader: String,
         currentLyric: String,
+        highlightedLyric: CharSequence,
         chipText: String,
-        bodyText: String,
         bigBodyText: String,
         summaryText: String?,
         coverSquare: Bitmap?,
@@ -574,8 +623,8 @@ object LiveLyricsNotificationManager {
     ): Notification {
         val builder = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_lyric_wave)
-            .setContentTitle(currentLyric)
-            .setContentText(bodyText)
+            .setContentTitle(trackHeader)
+            .setContentText(highlightedLyric)
             .setTicker(currentLyric)
             .setContentIntent(contentPendingIntent)
             .setOngoing(true)
@@ -612,12 +661,18 @@ object LiveLyricsNotificationManager {
             builder.setSubText(summaryText)
         }
 
-        if (coverSquare != null) {
-            builder.setLargeIcon(coverSquare)
-        }
+        val largeCover = coverSquare ?: com.example.widget.WidgetBackgroundRenderer.renderCoverOrVinylThumb(
+            coverBitmap = null,
+            isVinyl = false,
+            sizePx = 192
+        )
+        builder.setLargeIcon(largeCover)
 
-        if (state.preferences.showProgressInNotification && state.durationMs > 0L) {
-            val progressVal = (state.progressFraction * 1000f).toInt().coerceIn(0, 1000)
+        val effectiveDurationMs = state.durationMs
+        if (state.preferences.showProgressInNotification && effectiveDurationMs > 1L) {
+            val progressVal = ((state.positionMs.coerceAtLeast(0L).toFloat() / effectiveDurationMs.toFloat()) * 1000f)
+                .toInt()
+                .coerceIn(0, 1000)
             val progressStyle = Notification.ProgressStyle()
                 .setProgress(progressVal)
                 .setProgressSegments(
@@ -627,7 +682,7 @@ object LiveLyricsNotificationManager {
             builder.setCategory(Notification.CATEGORY_PROGRESS)
         } else {
             val bigTextStyle = Notification.BigTextStyle()
-                .setBigContentTitle(currentLyric)
+                .setBigContentTitle(trackHeader)
                 .bigText(bigBodyText)
             if (summaryText != null) {
                 bigTextStyle.setSummaryText(summaryText)

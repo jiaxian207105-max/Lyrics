@@ -21,27 +21,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -69,7 +60,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.local.CachedLyricEntity
 import com.example.data.model.DisplayPreferences
 import com.example.data.model.LyricSelectionStrategy
 import com.example.data.model.LyricSourceConfig
@@ -84,10 +74,11 @@ import com.example.ui.components.ProviderTokenDialog
 import com.example.ui.components.SourceFetchLogList
 import com.example.ui.components.formatMillis
 
+/**
+ * Pure online lyrics search & manual apply screen (cached lyrics management now lives inside Settings).
+ */
 @Composable
 fun LibrarySearchScreen(
-    currentTrackId: Long?,
-    libraryTracks: List<CachedLyricEntity>,
     selectedProvider: LyricsProviderFilter,
     searchState: SearchUiState,
     downloadingCandidateId: String?,
@@ -97,9 +88,6 @@ fun LibrarySearchScreen(
     onSearch: (String) -> Unit,
     onClearSearch: () -> Unit,
     onSelectOnlineCandidate: (OnlineLyricCandidate) -> Unit,
-    onSelectCachedTrack: (CachedLyricEntity) -> Unit,
-    onDeleteTrack: (Long) -> Unit,
-    onDeleteTracks: (List<Long>) -> Unit,
     onPickLrcFile: () -> Unit,
     onSaveCustomLrc: (id: Long, title: String, artist: String, rawLrc: String) -> Unit,
     onSaveProviderTokens: (appleToken: String, musixmatchToken: String) -> Unit,
@@ -114,25 +102,12 @@ fun LibrarySearchScreen(
     modifier: Modifier = Modifier
 ) {
     var queryText by remember { mutableStateOf("") }
-    var editingEntity by remember { mutableStateOf<CachedLyricEntity?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var showTokenDialog by remember { mutableStateOf(false) }
     var showSourcesSheet by remember { mutableStateOf(false) }
-    var isBatchMode by remember { mutableStateOf(false) }
-    var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
-    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var showFetchLogs by remember { mutableStateOf(false) }
     val appleMusicToken = prefs.appleMusicToken
     val musixmatchToken = prefs.musixmatchToken
-
-    val validIds = remember(libraryTracks) { libraryTracks.map { it.id }.toSet() }
-    val effectiveSelectedIds = remember(selectedIds, validIds) { selectedIds.intersect(validIds) }
-    val allSelected = libraryTracks.isNotEmpty() && effectiveSelectedIds.size == libraryTracks.size
-
-    BackHandler(enabled = isBatchMode) {
-        isBatchMode = false
-        selectedIds = emptySet()
-    }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -152,7 +127,7 @@ fun LibrarySearchScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "多來源搜尋與本機曲庫",
+                        text = "多來源線上搜尋",
                         style = MaterialTheme.typography.headlineMedium,
                         color = Color.White,
                         modifier = Modifier.weight(1f)
@@ -178,7 +153,7 @@ fun LibrarySearchScreen(
                 }
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "目前策略：${prefs.selectionStrategy.label} · 點右上角可排序詞源與逐字開關",
+                    text = "搜尋並手動套用逐字／同步歌詞（本機已快取歌詞請至設定選單管理）",
                     style = MaterialTheme.typography.bodySmall,
                     color = Color.White.copy(alpha = 0.78f)
                 )
@@ -311,7 +286,7 @@ fun LibrarySearchScreen(
                 }
             }
 
-            // Import LRC / Custom Editor Row
+            // Import LRC / Custom Paste Row
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -419,7 +394,23 @@ fun LibrarySearchScreen(
                     }
                 }
 
-                SearchUiState.Idle -> Unit
+                SearchUiState.Idle -> {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = Color.White.copy(alpha = 0.05f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "輸入歌名與歌手搜尋各詞源，點擊結果即可立即下載並套用到目前播放。若需檢視或刪除本機快取，請點選首頁或舞台右上角「設定」→「管理已快取歌詞」。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.72f),
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
+                    }
+                }
             }
 
             // Expandable Source Fetch Diagnostic Log Section
@@ -463,125 +454,6 @@ fun LibrarySearchScreen(
                 }
             }
 
-            // Cached Local Library Header
-            item {
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.LibraryMusic,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = "本機已快取歌詞 (${libraryTracks.size})",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    if (libraryTracks.isNotEmpty()) {
-                        TextButton(
-                            onClick = {
-                                isBatchMode = !isBatchMode
-                                selectedIds = emptySet()
-                            },
-                            modifier = Modifier.testTag("toggle_batch_delete_button")
-                        ) {
-                            Icon(
-                                imageVector = if (isBatchMode) Icons.Filled.Close else Icons.Filled.Checklist,
-                                contentDescription = if (isBatchMode) "結束批量管理" else "批量管理快取",
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(if (isBatchMode) "完成" else "批量管理")
-                        }
-                    }
-                }
-
-                if (isBatchMode && libraryTracks.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = Color(0xFF0E1019).copy(alpha = 0.6f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            TextButton(
-                                onClick = {
-                                    selectedIds = if (allSelected) emptySet() else validIds
-                                },
-                                modifier = Modifier.testTag("batch_select_all_button")
-                            ) {
-                                Text(if (allSelected) "取消全選" else "全選 (${libraryTracks.size})")
-                            }
-
-                            Button(
-                                onClick = { showBatchDeleteConfirm = true },
-                                enabled = effectiveSelectedIds.isNotEmpty(),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.error,
-                                    contentColor = MaterialTheme.colorScheme.onError
-                                ),
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                modifier = Modifier.testTag("batch_delete_confirm_trigger")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Delete,
-                                    contentDescription = "刪除所選快取歌詞",
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("刪除 (${effectiveSelectedIds.size})")
-                            }
-                        }
-                    }
-                }
-            }
-
-            items(libraryTracks, key = { "local_${it.id}" }) { entity ->
-                val isSelected = entity.id == currentTrackId
-                val isChecked = entity.id in effectiveSelectedIds
-                CachedTrackCard(
-                    entity = entity,
-                    isSelected = isSelected,
-                    isBatchMode = isBatchMode,
-                    isChecked = isChecked,
-                    onClick = {
-                        if (isBatchMode) {
-                            selectedIds = if (isChecked) {
-                                effectiveSelectedIds - entity.id
-                            } else {
-                                effectiveSelectedIds + entity.id
-                            }
-                        } else {
-                            onSelectCachedTrack(entity)
-                        }
-                    },
-                    onEdit = { editingEntity = entity },
-                    onDelete = { onDeleteTrack(entity.id) }
-                )
-            }
-
             item { Spacer(modifier = Modifier.height(16.dp)) }
         }
     }
@@ -596,20 +468,6 @@ fun LibrarySearchScreen(
             onSave = { title, artist, raw ->
                 onSaveCustomLrc(0L, title, artist, raw)
                 showCreateDialog = false
-            }
-        )
-    }
-
-    editingEntity?.let { entity ->
-        LrcEditorDialog(
-            initialTitle = entity.title,
-            initialArtist = entity.artist,
-            initialLrc = entity.rawLrc,
-            dialogTitle = "編輯同步歌詞",
-            onDismiss = { editingEntity = null },
-            onSave = { title, artist, raw ->
-                onSaveCustomLrc(entity.id, title, artist, raw)
-                editingEntity = null
             }
         )
     }
@@ -639,39 +497,6 @@ fun LibrarySearchScreen(
             onDismiss = { showTokenDialog = false },
             onVerifyAppleToken = onVerifyAppleMusicToken,
             onSave = onSaveProviderTokens
-        )
-    }
-
-    if (showBatchDeleteConfirm && effectiveSelectedIds.isNotEmpty()) {
-        AlertDialog(
-            onDismissRequest = { showBatchDeleteConfirm = false },
-            title = { Text("確認批量刪除？") },
-            text = {
-                Text("即將從本機曲庫移除 ${effectiveSelectedIds.size} 首已快取歌詞，此動作無法復原。")
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val toDelete = effectiveSelectedIds.toList()
-                        showBatchDeleteConfirm = false
-                        isBatchMode = false
-                        selectedIds = emptySet()
-                        onDeleteTracks(toDelete)
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError
-                    ),
-                    modifier = Modifier.testTag("batch_delete_dialog_confirm")
-                ) {
-                    Text("確認刪除")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showBatchDeleteConfirm = false }) {
-                    Text("取消")
-                }
-            }
         )
     }
 }
@@ -750,115 +575,10 @@ private fun OnlineCandidateCard(
             } else {
                 Icon(
                     imageVector = Icons.Filled.CloudDownload,
-                    contentDescription = "下載並播放",
+                    contentDescription = "下載並套用",
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(24.dp)
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun CachedTrackCard(
-    entity: CachedLyricEntity,
-    isSelected: Boolean,
-    isBatchMode: Boolean,
-    isChecked: Boolean,
-    onClick: () -> Unit,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit
-) {
-    val highlighted = if (isBatchMode) isChecked else isSelected
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(20.dp),
-        color = if (highlighted) {
-            if (isBatchMode) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.34f)
-            else Color.White.copy(alpha = 0.18f)
-        } else {
-            Color(0xFF0E1019).copy(alpha = 0.42f)
-        },
-        border = BorderStroke(
-            width = if (highlighted) 1.5.dp else 1.dp,
-            color = if (highlighted) {
-                if (isBatchMode) MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
-                else Color.White.copy(alpha = 0.48f)
-            } else {
-                Color.White.copy(alpha = 0.14f)
-            }
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("cached_track_${entity.id}")
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(
-                start = if (isBatchMode) 6.dp else 16.dp,
-                end = if (isBatchMode) 14.dp else 6.dp,
-                top = 10.dp,
-                bottom = 10.dp
-            )
-        ) {
-            if (isBatchMode) {
-                Checkbox(
-                    checked = isChecked,
-                    onCheckedChange = { onClick() },
-                    modifier = Modifier.testTag("batch_checkbox_${entity.id}")
-                )
-            }
-
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (isSelected && !isBatchMode) {
-                        Icon(
-                            imageVector = Icons.Filled.CheckCircle,
-                            contentDescription = "目前播放",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                    }
-                    Text(
-                        text = entity.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Text(
-                    text = "${entity.artist} · ${entity.source}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            if (!isBatchMode) {
-                IconButton(
-                    onClick = onEdit,
-                    modifier = Modifier.testTag("edit_track_${entity.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.EditNote,
-                        contentDescription = stringResource(R.string.cd_edit_lrc),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier.testTag("delete_track_${entity.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.DeleteOutline,
-                        contentDescription = stringResource(R.string.cd_delete_track),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
             }
         }
     }

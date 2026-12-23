@@ -17,7 +17,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -134,9 +133,9 @@ fun PipLyricsScreen(
         val heightCapSp = (boxMaxHeight.value / 4.8f).coerceIn(11f, preferredFontSize)
         val fontSize = minOf(preferredFontSize, widthCapSp, heightCapSp)
         val lineHeight = (fontSize * 1.28f).sp
-        val horizontalPad = (maxWidth * 0.055f).coerceIn(10.dp, 20.dp)
-        val verticalPad = (maxHeight * 0.075f).coerceIn(6.dp, 16.dp)
-        val thumbSize = (minOf(maxWidth, maxHeight) * 0.60f).coerceIn(36.dp, 88.dp)
+        val horizontalPad = (maxWidth * 0.045f).coerceIn(10.dp, 18.dp)
+        val verticalPad = (maxHeight * 0.06f).coerceIn(6.dp, 14.dp)
+        val thumbSize = (minOf(maxWidth, maxHeight) * 0.68f).coerceIn(52.dp, 180.dp)
 
         if (prefs.pipShowBackground) {
             AppleMusicIosClassicBackground(
@@ -368,18 +367,15 @@ fun PipLyricsScreen(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text(
+                        com.example.ui.components.EdgeFadingMarqueeText(
                             text = "${state.displayTitle} · ${state.displayArtist}",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontSize = (fontSize * 0.56f).coerceIn(9f, 12f).sp,
                                 fontWeight = FontWeight.Bold
                             ),
                             color = accentColor.copy(alpha = 0.68f),
-                            textAlign = textAlign,
-                            maxLines = 1,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .basicMarquee(iterations = Int.MAX_VALUE)
+                            textAlign = prefs.pipTextAlign,
+                            modifier = Modifier.fillMaxWidth()
                         )
                         activeContent(
                             Modifier.fillMaxWidth(),
@@ -411,18 +407,15 @@ fun PipLyricsScreen(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text(
+                        com.example.ui.components.EdgeFadingMarqueeText(
                             text = state.displayTitle,
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontSize = (fontSize * 0.54f).coerceIn(9f, 12f).sp,
                                 fontWeight = FontWeight.Bold
                             ),
                             color = accentColor.copy(alpha = 0.62f),
-                            textAlign = textAlign,
-                            maxLines = 1,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .basicMarquee(iterations = Int.MAX_VALUE)
+                            textAlign = prefs.pipTextAlign,
+                            modifier = Modifier.fillMaxWidth()
                         )
                         activeContent(
                             Modifier.fillMaxWidth(),

@@ -29,6 +29,7 @@ import com.example.data.model.WidgetLayoutPreset
 import com.example.data.model.WidgetTextAlign
 import com.example.data.model.WidgetThemeStyle
 import com.example.data.remote.AppleMusicLyricsProvider
+import com.example.data.remote.MatchedSourceCandidate
 import com.example.data.remote.OnlineLyricCandidate
 import com.example.data.remote.SpotifyWebApiManager
 import com.example.engine.AudioBeatPulseDetector
@@ -77,6 +78,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val isAudioPulseListening: StateFlow<Boolean> = beatDetector.isListening
     val captureStatusText: StateFlow<String> = beatDetector.captureStatusText
     val fetchLogs: StateFlow<List<SourceFetchLog>> = engine.fetchLogs
+    val matchedSourceCandidates: StateFlow<List<MatchedSourceCandidate>> = engine.matchedSourceCandidates
+    val isProbingAllSources: StateFlow<Boolean> = engine.isProbingAllSources
 
     val libraryTracks: StateFlow<List<CachedLyricEntity>> = engine.repository.cachedLyrics
         .stateIn(
@@ -181,6 +184,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun forceRefetchCurrentTrack() {
         engine.forceRefetchCurrentTrack()
         showMessage("正在重新抓取目前歌曲歌詞…")
+    }
+    fun probeAllSourcesForCurrentTrack() {
+        engine.probeAllSourcesForCurrentTrack()
+    }
+    fun selectMatchedSourceCandidate(candidate: MatchedSourceCandidate) {
+        engine.selectMatchedSourceCandidate(candidate) { msg ->
+            showMessage(msg)
+        }
     }
     fun refreshCurrentPlaybackAndLyrics() {
         engine.refreshCurrentPlaybackAndLyrics()

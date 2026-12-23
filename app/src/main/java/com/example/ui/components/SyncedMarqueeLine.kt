@@ -26,15 +26,38 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.data.lyrics.ChineseConverter
 import com.example.data.model.ChineseConversionMode
 import com.example.data.model.LyricLine
 import com.example.data.model.WidgetTextAlign
+import kotlinx.coroutines.delay
 import kotlin.math.abs
+
+/**
+ * Pure 3-state edge-fade rule for horizontally scrolling single-line text:
+ * - Not overflowing (`!isOverflowing` or `maxScrollPx <= 1f`) -> `(false, false)` (no fade)
+ * - Resting at the start (`offsetPx <= 1f`) -> `(false, true)` (head crisp, right edge fades)
+ * - Scrolling through the middle (`offsetPx > 1f && offsetPx < maxScrollPx - 1f`) -> `(true, true)` (both edges fade)
+ * - Reached the end (`offsetPx >= maxScrollPx - 1f`) -> `(false, false)` (tail fully revealed, no fade on either edge)
+ */
+fun computeMarqueeEdgeFade(
+    isOverflowing: Boolean,
+    offsetPx: Float,
+    maxScrollPx: Float
+): Pair<Boolean, Boolean> {
+    if (!isOverflowing || maxScrollPx <= 1f) return false to false
+    return when {
+        offsetPx <= 1f -> false to true
+        offsetPx >= maxScrollPx - 1f -> false to false
+        else -> true to true
+    }
+}
 
 /**
  * Single-line synchronized marquee lyric renderer for Picture-in-Picture / floating lyric bars:
@@ -244,30 +267,40 @@ fun SyncedMarqueeLyricLine(
                         .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
                         .drawWithContent {
                             drawContent()
+                            val measuredWidth = textLayout?.size?.width?.toFloat() ?: 0f
+                            val maxScrollPx = (measuredWidth - containerWidthPx).coerceAtLeast(0f)
+                            val offsetPx = computeScrollOffsetPx(displayPosMs.longValue, textLayout)
+                            val (fadeLeft, fadeRight) = computeMarqueeEdgeFade(
+                                isOverflowing = isOverflowing,
+                                offsetPx = offsetPx,
+                                maxScrollPx = maxScrollPx
+                            )
                             val edgePx = 14.dp.toPx().coerceAtMost(size.width * 0.14f)
                             if (edgePx > 1f) {
-                                // Left fade edge
-                                drawRect(
-                                    brush = Brush.horizontalGradient(
-                                        colors = listOf(Color.Transparent, Color.White),
-                                        startX = 0f,
-                                        endX = edgePx
-                                    ),
-                                    topLeft = Offset.Zero,
-                                    size = Size(edgePx, size.height),
-                                    blendMode = BlendMode.DstIn
-                                )
-                                // Right fade edge
-                                drawRect(
-                                    brush = Brush.horizontalGradient(
-                                        colors = listOf(Color.White, Color.Transparent),
-                                        startX = size.width - edgePx,
-                                        endX = size.width
-                                    ),
-                                    topLeft = Offset(size.width - edgePx, 0f),
-                                    size = Size(edgePx, size.height),
-                                    blendMode = BlendMode.DstIn
-                                )
+                                if (fadeLeft) {
+                                    drawRect(
+                                        brush = Brush.horizontalGradient(
+                                            colors = listOf(Color.Transparent, Color.White),
+                                            startX = 0f,
+                                            endX = edgePx
+                                        ),
+                                        topLeft = Offset.Zero,
+                                        size = Size(edgePx, size.height),
+                                        blendMode = BlendMode.DstIn
+                                    )
+                                }
+                                if (fadeRight) {
+                                    drawRect(
+                                        brush = Brush.horizontalGradient(
+                                            colors = listOf(Color.White, Color.Transparent),
+                                            startX = size.width - edgePx,
+                                            endX = size.width
+                                        ),
+                                        topLeft = Offset(size.width - edgePx, 0f),
+                                        size = Size(edgePx, size.height),
+                                        blendMode = BlendMode.DstIn
+                                    )
+                                }
                             }
                         }
                 } else {
@@ -341,3 +374,127 @@ fun SyncedMarqueeLyricLine(
         }
     }
 }
+
+/**
+ * Reusable single-line marquee text with exact 3-state edge fade:
+ * - Fits container: stationary, no fade.
+ * - Resting at start: right edge fades only (head crisp).
+ * - Scrolling through middle: both left and right edges fade.
+ * - Reached end: holds with NO fade on either side so the tail is completely clear, then resets cleanly.
+ */
+@Composable
+fun EdgeFadingMarqueeText(
+    text: String,
+    style: TextStyle,
+    color: Color,
+    modifier: Modifier = Modifier,
+    textAlign: WidgetTextAlign = WidgetTextAlign.LEFT,
+    fadeEdgeDp: Dp = 14.dp,
+    speedDpPerSec: Float = 36f,
+    startHoldMs: Long = 1_400L,
+    endHoldMs: Long = 1_600L
+) {
+    val density = LocalDensity.current
+    var containerWidthPx by remember { mutableFloatStateOf(0f) }
+    var textLayout by remember(text, style) { mutableStateOf<TextLayoutResult?>(null) }
+
+    val textWidthPx = textLayout?.size?.width?.toFloat() ?: 0f
+    val maxScrollPx = (textWidthPx - containerWidthPx).coerceAtLeast(0f)
+    val isOverflowing = containerWidthPx > 0f && maxScrollPx > 1f
+
+    val scrollOffsetPx = remember(text) { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(text, isOverflowing, maxScrollPx, speedDpPerSec) {
+        scrollOffsetPx.floatValue = 0f
+        if (!isOverflowing || maxScrollPx <= 1f) return@LaunchedEffect
+        val speedPxPerSec = with(density) { speedDpPerSec.dp.toPx() }.coerceAtLeast(18f)
+        while (true) {
+            scrollOffsetPx.floatValue = 0f
+            delay(startHoldMs)
+            var lastNanos = withFrameNanos { it }
+            while (scrollOffsetPx.floatValue < maxScrollPx) {
+                val nowNanos = withFrameNanos { it }
+                val dtSec = ((nowNanos - lastNanos).coerceAtLeast(0L)) / 1_000_000_000f
+                lastNanos = nowNanos
+                scrollOffsetPx.floatValue = (scrollOffsetPx.floatValue + speedPxPerSec * dtSec)
+                    .coerceAtMost(maxScrollPx)
+            }
+            scrollOffsetPx.floatValue = maxScrollPx
+            delay(endHoldMs)
+        }
+    }
+
+    val boxAlignment = when {
+        isOverflowing -> Alignment.CenterStart
+        textAlign == WidgetTextAlign.CENTER -> Alignment.Center
+        textAlign == WidgetTextAlign.RIGHT -> Alignment.CenterEnd
+        else -> Alignment.CenterStart
+    }
+
+    Box(
+        contentAlignment = boxAlignment,
+        modifier = modifier
+            .clipToBounds()
+            .onSizeChanged { containerWidthPx = it.width.toFloat() }
+            .then(
+                if (isOverflowing) {
+                    Modifier
+                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                        .drawWithContent {
+                            drawContent()
+                            val currentOffset = scrollOffsetPx.floatValue
+                            val (fadeLeft, fadeRight) = computeMarqueeEdgeFade(
+                                isOverflowing = isOverflowing,
+                                offsetPx = currentOffset,
+                                maxScrollPx = maxScrollPx
+                            )
+                            val edgePx = fadeEdgeDp.toPx().coerceAtMost(size.width * 0.16f)
+                            if (edgePx > 1f) {
+                                if (fadeLeft) {
+                                    drawRect(
+                                        brush = Brush.horizontalGradient(
+                                            colors = listOf(Color.Transparent, Color.White),
+                                            startX = 0f,
+                                            endX = edgePx
+                                        ),
+                                        topLeft = Offset.Zero,
+                                        size = Size(edgePx, size.height),
+                                        blendMode = BlendMode.DstIn
+                                    )
+                                }
+                                if (fadeRight) {
+                                    drawRect(
+                                        brush = Brush.horizontalGradient(
+                                            colors = listOf(Color.White, Color.Transparent),
+                                            startX = size.width - edgePx,
+                                            endX = size.width
+                                        ),
+                                        topLeft = Offset(size.width - edgePx, 0f),
+                                        size = Size(edgePx, size.height),
+                                        blendMode = BlendMode.DstIn
+                                    )
+                                }
+                            }
+                        }
+                } else {
+                    Modifier
+                }
+            )
+    ) {
+        Text(
+            text = text,
+            style = style,
+            color = color,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Visible,
+            onTextLayout = { textLayout = it },
+            modifier = Modifier
+                .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                .graphicsLayer {
+                    translationX = if (isOverflowing) -scrollOffsetPx.floatValue else 0f
+                }
+        )
+    }
+}
+

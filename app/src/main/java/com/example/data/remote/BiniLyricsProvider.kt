@@ -266,8 +266,7 @@ object BiniLyricsProvider {
                     val validation = validatePayloadTiming(ttml, requireWordTiming)
                     if (validation.first) {
                         val isWord = validation.second && allowWordByWord
-                        val cover = candidate.coverUrl ?: LrcRedLyricsProvider.coverUrlForIsrc(isrc, size = 400)
-                        return Triple(buildResolved(candidate, ttml, isWord, cover), res.statusCode, "OK")
+                        return Triple(buildResolved(candidate, ttml, isWord, null), res.statusCode, "OK")
                     } else {
                         lastReason = validation.third
                     }

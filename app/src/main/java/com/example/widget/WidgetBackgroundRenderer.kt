@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -66,7 +68,7 @@ object WidgetBackgroundRenderer {
 
         when (themeColor) {
             WidgetInstanceThemeColor.COVER -> {
-                drawAlbumBlur(canvas, rect, radiusPx, 255, validCover, scrimFactor = 0.14f)
+                drawAlbumBlur(canvas, rect, radiusPx, 255, validCover, scrimFactor = 0.08f)
             }
             WidgetInstanceThemeColor.DARK -> {
                 drawGradientCard(
@@ -533,7 +535,7 @@ object WidgetBackgroundRenderer {
         radius: Float,
         alphaInt: Int,
         coverBitmap: Bitmap?,
-        scrimFactor: Float = 0.14f
+        scrimFactor: Float = 0.08f
     ) {
         val src = coverBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
         if (src == null) {
@@ -546,6 +548,7 @@ object WidgetBackgroundRenderer {
 
         // Fast smooth downscale + multi-pass box blur for lush Apple Music frosted-cover glow
         val tiny = Bitmap.createScaledBitmap(src, 36, 36, true)
+        val (primaryOrb, accentOrb) = extractVividOrbColors(tiny)
         val blurred = fastBlur(tiny, passes = 3)
         if (tiny !== blurred) tiny.recycle()
 
@@ -558,19 +561,69 @@ object WidgetBackgroundRenderer {
         matrix.postTranslate(dx, dy)
         shader.setLocalMatrix(matrix)
 
+        val satMatrix = ColorMatrix().apply { setSaturation(1.38f) }
         val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
             this.shader = shader
+            colorFilter = ColorMatrixColorFilter(satMatrix)
             alpha = alphaInt
         }
         canvas.drawRoundRect(rect, radius, radius, imagePaint)
 
+        // Cover-extracted luminous color orbs so the widget glows with the album's real palette
+        val span = max(rect.width(), rect.height())
+        drawSoftOrb(canvas, rect, radius, rect.width() * 0.22f, rect.height() * 0.28f, span * 0.65f, primaryOrb, (alphaInt * 0.34f).roundToInt())
+        drawSoftOrb(canvas, rect, radius, rect.width() * 0.82f, rect.height() * 0.78f, span * 0.62f, accentOrb, (alphaInt * 0.30f).roundToInt())
+
         // Ultra-light readability scrim over blurred cover art (preserves vivid album colors)
-        val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb((alphaInt * scrimFactor).roundToInt().coerceIn(0, 255), 10, 12, 20)
+        if (scrimFactor > 0.01f) {
+            val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb((alphaInt * scrimFactor).roundToInt().coerceIn(0, 255), 10, 12, 20)
+            }
+            canvas.drawRoundRect(rect, radius, radius, scrimPaint)
         }
-        canvas.drawRoundRect(rect, radius, radius, scrimPaint)
 
         blurred.recycle()
+    }
+
+    private fun extractVividOrbColors(tiny: Bitmap): Pair<Int, Int> {
+        val w = tiny.width
+        val h = tiny.height
+        val pixels = IntArray(w * h)
+        tiny.getPixels(pixels, 0, w, 0, 0, w, h)
+        val hsv = FloatArray(3)
+        var bestPrimary = Color.parseColor("#3B82F6")
+        var bestPrimaryScore = -1f
+        var bestAccent = Color.parseColor("#EC4899")
+        var bestAccentScore = -1f
+        var primaryHue = 0f
+
+        for (i in pixels.indices step 2) {
+            val c = pixels[i]
+            Color.colorToHSV(c, hsv)
+            val sat = hsv[1]
+            val value = hsv[2]
+            if (value < 0.14f) continue
+            val score = sat * 1.4f + (1f - kotlin.math.abs(value - 0.65f))
+            if (score > bestPrimaryScore) {
+                bestPrimaryScore = score
+                primaryHue = hsv[0]
+                bestPrimary = Color.HSVToColor(floatArrayOf(hsv[0], sat.coerceIn(0.45f, 0.92f), value.coerceIn(0.48f, 0.90f)))
+            }
+        }
+        for (i in pixels.indices step 2) {
+            val c = pixels[i]
+            Color.colorToHSV(c, hsv)
+            val sat = hsv[1]
+            val value = hsv[2]
+            if (value < 0.14f) continue
+            val hueDiff = kotlin.math.abs(hsv[0] - primaryHue).let { if (it > 180f) 360f - it else it }
+            val score = sat * 1.2f + (hueDiff / 180f) * 0.9f + (1f - kotlin.math.abs(value - 0.65f)) * 0.5f
+            if (score > bestAccentScore) {
+                bestAccentScore = score
+                bestAccent = Color.HSVToColor(floatArrayOf(hsv[0], sat.coerceIn(0.45f, 0.92f), value.coerceIn(0.46f, 0.88f)))
+            }
+        }
+        return bestPrimary to bestAccent
     }
 
     private fun fastBlur(source: Bitmap, passes: Int): Bitmap {

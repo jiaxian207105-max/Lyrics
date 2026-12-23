@@ -309,13 +309,20 @@ open class LyricsAppWidgetProvider : AppWidgetProvider() {
             val isVinylThumb = cfg.coverStyle == WidgetInstanceCoverStyle.VINYL
             if (showThumb) {
                 val rotationDeg = vinylRotationDeg ?: if (state.isPlaying) ((state.positionMs / 50L) % 360L).toFloat() else 0f
+                val thumbDp = when {
+                    isCompactBar -> 42f
+                    isTallStage -> 92f
+                    isNarrow -> 48f
+                    else -> 62f
+                }
+                applyAdaptiveThumbSize(views, R.id.widget_cover_or_vinyl, thumbDp)
                 val thumbBmp = WidgetBackgroundRenderer.renderCoverOrVinylThumb(
                     coverBitmap = state.coverArtBitmap,
                     isVinyl = isVinylThumb,
                     sizePx = when {
-                        isCompactBar -> 104
-                        isTallStage -> 216
-                        else -> 160
+                        isCompactBar -> 112
+                        isTallStage -> 224
+                        else -> 168
                     },
                     rotationDeg = rotationDeg,
                     drawTonearm = isVinylThumb
@@ -547,11 +554,19 @@ open class LyricsAppWidgetProvider : AppWidgetProvider() {
             // Studio-grade rotating circular vinyl disc (or crisp rounded square cover if configured)
             val isVinylStyle = cfg.coverStyle == WidgetInstanceCoverStyle.VINYL
             val rotationDeg = vinylRotationDeg ?: if (state.isPlaying) ((state.positionMs / 50L) % 360L).toFloat() else 0f
+            val discDp = when {
+                is2x1 -> 42f
+                isCompactBar -> 50f
+                isNarrow -> 62f
+                isTallStage -> 132f
+                else -> 98f
+            }
+            applyAdaptiveThumbSize(views, R.id.widget_vinyl_disc, discDp)
             val discPx = when {
-                isCompactBar -> 112
-                isNarrow -> 144
-                isTallStage -> 240
-                else -> 208
+                isCompactBar -> 124
+                isNarrow -> 156
+                isTallStage -> 256
+                else -> 216
             }
             val discBmp = WidgetBackgroundRenderer.renderCoverOrVinylThumb(
                 coverBitmap = state.coverArtBitmap,
@@ -560,7 +575,7 @@ open class LyricsAppWidgetProvider : AppWidgetProvider() {
                 rotationDeg = rotationDeg,
                 drawTonearm = isVinylStyle
             )
-            views.setViewVisibility(R.id.widget_vinyl_disc, if (is2x1 && minWidthDp < 135) View.GONE else View.VISIBLE)
+            views.setViewVisibility(R.id.widget_vinyl_disc, if (is2x1 && minWidthDp < 130) View.GONE else View.VISIBLE)
             views.setImageViewBitmap(R.id.widget_vinyl_disc, discBmp)
 
             val isLight = cfg.themeColor == WidgetInstanceThemeColor.LIGHT
@@ -722,14 +737,22 @@ open class LyricsAppWidgetProvider : AppWidgetProvider() {
 
             val isVinylStyle = cfg.coverStyle == WidgetInstanceCoverStyle.VINYL
             val rotationDeg = vinylRotationDeg ?: if (state.isPlaying) ((state.positionMs / 50L) % 360L).toFloat() else 0f
+            val coverDp = when {
+                is2x1 -> 40f
+                isCompactBar -> 48f
+                isNarrow -> 54f
+                isTallStage -> 96f
+                else -> 68f
+            }
+            applyAdaptiveThumbSize(views, R.id.widget_cover_art, coverDp)
             val coverThumb = WidgetBackgroundRenderer.renderCoverOrVinylThumb(
                 coverBitmap = state.coverArtBitmap,
                 isVinyl = isVinylStyle,
-                sizePx = if (isTallStage) 208 else if (isCompactBar) 104 else 164,
+                sizePx = if (isTallStage) 220 else if (isCompactBar) 116 else 172,
                 rotationDeg = rotationDeg,
                 drawTonearm = isVinylStyle
             )
-            views.setViewVisibility(R.id.widget_cover_art, if (is2x1 && minWidthDp < 140) View.GONE else View.VISIBLE)
+            views.setViewVisibility(R.id.widget_cover_art, if (is2x1 && minWidthDp < 135) View.GONE else View.VISIBLE)
             views.setImageViewBitmap(R.id.widget_cover_art, coverThumb)
 
             val isLight = cfg.themeColor == WidgetInstanceThemeColor.LIGHT
@@ -859,6 +882,13 @@ open class LyricsAppWidgetProvider : AppWidgetProvider() {
                 R.id.widget_btn_next,
                 controlBroadcast(context, baseRequestCode + 2, LiveLyricsControlReceiver.ACTION_NEXT_TRACK)
             )
+        }
+
+        private fun applyAdaptiveThumbSize(views: RemoteViews, viewId: Int, sizeDp: Float) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                views.setViewLayoutWidth(viewId, sizeDp, TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutHeight(viewId, sizeDp, TypedValue.COMPLEX_UNIT_DIP)
+            }
         }
 
         private fun tintLyricsControls(views: RemoteViews, color: Int) {

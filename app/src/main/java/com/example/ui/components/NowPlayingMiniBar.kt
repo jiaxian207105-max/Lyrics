@@ -5,7 +5,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -155,17 +154,14 @@ fun NowPlayingMiniBar(
                                 tint = sourceTint,
                                 modifier = Modifier.size(12.dp)
                             )
-                            Text(
+                            EdgeFadingMarqueeText(
                                 text = if (hasTrack) state.displayTitle else "尚未播放音樂",
                                 style = MaterialTheme.typography.titleSmall.copy(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 14.sp
                                 ),
                                 color = Color(0xFFFFF1E0).copy(alpha = 0.96f),
-                                maxLines = 1,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .basicMarquee(iterations = Int.MAX_VALUE)
+                                modifier = Modifier.weight(1f)
                             )
                         }
                         Text(

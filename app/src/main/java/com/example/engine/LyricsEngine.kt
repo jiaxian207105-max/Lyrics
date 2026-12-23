@@ -28,6 +28,8 @@ import com.example.data.model.WidgetTextAlign
 import com.example.data.model.WidgetThemeStyle
 import com.example.data.remote.CoverArtFetcher
 import com.example.data.remote.LyricsTranslator
+import com.example.data.remote.MatchedSourceCandidate
+import com.example.data.remote.MultiSourceLyricsProvider
 import com.example.data.remote.SpotifyApiResult
 import com.example.data.remote.SpotifyWebApiManager
 import com.example.service.LiveLyricsNotificationManager
@@ -174,9 +176,12 @@ class LyricsEngine(
     val state: StateFlow<LyricsPlaybackState> = _state.asStateFlow()
 
     val fetchLogs = repository.lastFetchLogs
+    val matchedSourceCandidates = repository.matchedSourceCandidates
+    val isProbingAllSources = repository.isProbingAllSources
 
     private var tickerJob: Job? = null
     private var mediaFetchJob: Job? = null
+    private var probeSourcesJob: Job? = null
     private var coverFetchJob: Job? = null
     private var translationJob: Job? = null
     private var spotifyPollingJob: Job? = null
@@ -202,6 +207,7 @@ class LyricsEngine(
     private var onWidgetVinylTick: ((LyricsPlaybackState, Float) -> Unit)? = null
     private var autoCloseJob: Job? = null
     private var lastNotifWordTickElapsedMs: Long = 0L
+    private var lastNotifProgressTickElapsedMs: Long = 0L
     private var lastWidgetVinylTickElapsedMs: Long = 0L
     private var widgetVinylAngleDeg: Float = 0f
     private var lastNotifiedLineIndex: Int = Int.MIN_VALUE
@@ -297,6 +303,11 @@ class LyricsEngine(
         if (!isFromAutoMediaFetch) {
             activeFallbackCoverBitmap = null
             activeFallbackCoverUri = null
+            if (!sameTrack) {
+                probeSourcesJob?.cancel()
+                repository.clearCurrentTrackFetchState()
+                MultiSourceLyricsProvider.seedCachedCandidate(document)
+            }
         }
         val validEmbedded = embeddedCover?.takeIf { !CoverArtFetcher.isLikelyPlaceholderArtwork(it) }
         val cachedForTrack = CoverArtFetcher.getCached(document.title, document.artist)
@@ -651,6 +662,8 @@ class LyricsEngine(
         val syncSource = _state.value.syncSource
         val requestGen = ++mediaRequestGeneration
         val savedCoverUri = activeFallbackCoverUri
+        probeSourcesJob?.cancel()
+        repository.clearCurrentTrackFetchState()
 
         _state.update {
             it.copy(
@@ -676,7 +689,7 @@ class LyricsEngine(
             launch(Dispatchers.Main.immediate) {
                 if (!isActive || requestGen != mediaRequestGeneration) return@launch
                 if (fetchedPair != null) {
-                    val (fetched, providerCoverUrl) = fetchedPair
+                    val (fetched, _) = fetchedPair
                     val livePos = if (syncSource == SyncSource.BUILT_IN) {
                         _state.value.positionMs
                     } else {
@@ -688,7 +701,7 @@ class LyricsEngine(
                         source = syncSource,
                         initialPositionMs = livePos,
                         embeddedCover = null,
-                        coverUri = savedCoverUri ?: providerCoverUrl,
+                        coverUri = savedCoverUri,
                         isFromAutoMediaFetch = true
                     )
                 } else {
@@ -719,6 +732,56 @@ class LyricsEngine(
                     }
                     dispatchSurfaceSyncIfNeeded(force = true)
                 }
+            }
+        }
+    }
+
+    fun probeAllSourcesForCurrentTrack() {
+        val doc = _state.value.document ?: return
+        val title = doc.title.trim()
+        val artist = doc.artist.trim()
+        if (title.isBlank() || title == "詞韻同步歌詞") return
+        val prefs = _state.value.preferences
+        val targetTrackKey = CoverArtFetcher.cacheKeyOf(title, artist)
+        probeSourcesJob?.cancel()
+        probeSourcesJob = scope.launch(Dispatchers.IO) {
+            if (doc.lines.isNotEmpty()) {
+                MultiSourceLyricsProvider.seedCachedCandidate(doc)
+            }
+            val results = repository.probeAllSourcesForTrack(
+                title = title,
+                artist = artist,
+                album = doc.album,
+                durationMs = doc.durationMs,
+                prefs = prefs
+            )
+            if (!isActive || activeCoverTrackKey != targetTrackKey) return@launch
+            if (results.isEmpty()) return@launch
+        }
+    }
+
+    fun selectMatchedSourceCandidate(candidate: MatchedSourceCandidate, onDone: (String) -> Unit = {}) {
+        val current = _state.value
+        val doc = current.document ?: return
+        val trackTitle = doc.title
+        val trackArtist = doc.artist
+        scope.launch(Dispatchers.IO) {
+            val savedDoc = repository.saveManualSourceSelection(
+                trackTitle = trackTitle,
+                trackArtist = trackArtist,
+                candidate = candidate
+            )
+            launchMain {
+                _state.update { cur ->
+                    val next = cur.copy(
+                        document = savedDoc,
+                        isFetchingLyrics = false,
+                        statusNotice = null
+                    )
+                    next.copy(currentLineIndex = computeLineIndex(next.document, next.effectivePositionMs))
+                }
+                dispatchSurfaceSyncIfNeeded(force = true)
+                onDone("已切換詞源為「${candidate.sourceLabel}」並保存")
             }
         }
     }
@@ -1165,6 +1228,9 @@ class LyricsEngine(
             lastSystemMediaKey = mediaKey
             lastUserSeekElapsedMs = 0L
             val requestGen = ++mediaRequestGeneration
+            // Immediately clear previous song's source logs & candidates so they NEVER leak into the new song
+            probeSourcesJob?.cancel()
+            repository.clearCurrentTrackFetchState()
             activeCoverTrackKey = incomingTrackKey
             activeFallbackCoverBitmap = fallbackCoverBitmap?.takeIf { !it.isRecycled }
             activeFallbackCoverUri = fallbackCoverUri?.takeIf { it.isNotBlank() }
@@ -1233,7 +1299,7 @@ class LyricsEngine(
                         return@launch
                     }
                     if (fetchedPair != null) {
-                        val (fetched, providerCoverUrl) = fetchedPair
+                        val (fetched, _) = fetchedPair
                         val livePos = computeExtrapolatedSystemPosition()
                         loadDocument(
                             document = fetched,
@@ -1241,7 +1307,7 @@ class LyricsEngine(
                             source = syncSource,
                             initialPositionMs = livePos,
                             embeddedCover = null,
-                            coverUri = coverUri ?: providerCoverUrl,
+                            coverUri = coverUri,
                             isFromAutoMediaFetch = true
                         )
                     } else {
@@ -1592,19 +1658,23 @@ class LyricsEngine(
             lastNotifiedPrefs = s.preferences
             val now = SystemClock.elapsedRealtime()
             lastNotifWordTickElapsedMs = now
+            lastNotifProgressTickElapsedMs = now
             lastWidgetVinylTickElapsedMs = now
             scheduleOrCancelAutoClose(s)
             onSurfaceSync?.invoke(s)
         } else if (s.isPlaying) {
             val now = SystemClock.elapsedRealtime()
-            if (
-                s.preferences.liveNotificationEnabled &&
-                s.preferences.wordByWordEnabled &&
-                s.currentLine?.syllables?.isNotEmpty() == true &&
-                now - lastNotifWordTickElapsedMs >= 280L
-            ) {
-                lastNotifWordTickElapsedMs = now
-                onNotificationTickSync?.invoke(s)
+            if (s.preferences.liveNotificationEnabled) {
+                val wordTickReady = s.preferences.wordByWordEnabled &&
+                    s.currentLine?.syllables?.isNotEmpty() == true &&
+                    now - lastNotifWordTickElapsedMs >= 280L
+                val progressTickReady = s.preferences.showProgressInNotification &&
+                    now - lastNotifProgressTickElapsedMs >= 1_000L
+                if (wordTickReady || progressTickReady) {
+                    if (wordTickReady) lastNotifWordTickElapsedMs = now
+                    if (progressTickReady) lastNotifProgressTickElapsedMs = now
+                    onNotificationTickSync?.invoke(s)
+                }
             }
             if (now - lastWidgetVinylTickElapsedMs >= 500L) {
                 lastWidgetVinylTickElapsedMs = now

@@ -8,12 +8,17 @@ import com.example.data.model.DisplayPreferences
 import com.example.data.model.LyricSourceConfig
 import com.example.data.model.LyricLine
 import com.example.data.model.LyricSyllable
+import com.example.data.model.LyricsDocument
 import com.example.data.model.LyricsProviderFilter
 import com.example.data.model.isRedundantTranslation
 import com.example.data.remote.BetterLyricsProvider
 import com.example.data.remote.BiniLyricsProvider
+import com.example.data.remote.CoverArtFetcher
 import com.example.data.remote.MultiSourceLyricsProvider
 import com.example.engine.LyricsEngine
+import com.example.engine.LyricsPlaybackState
+import com.example.service.LiveLyricsNotificationManager
+import com.example.ui.components.computeMarqueeEdgeFade
 import com.example.widget.WidgetInstanceConfig
 import com.example.widget.WidgetInstanceConfigStore
 import com.example.widget.WidgetInstanceCoverStyle
@@ -210,7 +215,8 @@ class PdfAcceptanceTest {
             TrackSpec("T5", "在這裡等你", "告五人", "在這裡等你", 286L),
             TrackSpec("T6", "如果沒有那麼多如果", "PA PUN BAND", "", 0L),
             TrackSpec("T7a", "愛情的大壞蛋", "美秀集團", "", 0L),
-            TrackSpec("T7b", "我沒有用，沒辦法給你想要的生活", "PA PUN BAND", "", 0L)
+            TrackSpec("T7b", "我沒有用，沒辦法給你想要的生活", "PA PUN BAND", "", 0L),
+            TrackSpec("T8", "Gee", "Girls' Generation", "Gee", 201L)
         )
 
         println("===== PDF ACCEPTANCE LIVE REPORT START =====")
@@ -424,4 +430,60 @@ class PdfAcceptanceTest {
 
         WidgetInstanceConfigStore.delete(context, idB)
     }
+
+    @Test
+    fun newFixes_coverOnlyFromNotification_liveNotifCreditFilter_marquee3StateFade_sourceStateClear_artistAliases() {
+        val context = RuntimeEnvironment.getApplication()
+
+        // 1. Artist aliases: Girls' Generation <-> 少女時代 <-> 소녀시대 <-> SNSD
+        val ggAliases = MultiSourceLyricsProvider.artistSearchVariants("Girls' Generation")
+        assertTrue("Expected 少女時代 alias", ggAliases.any { it.contains("少女時代") })
+        assertTrue("Expected 소녀시대 alias", ggAliases.any { it.contains("소녀시대") })
+        assertTrue("Expected SNSD alias", ggAliases.any { it.equals("SNSD", ignoreCase = true) })
+        val zhAliases = MultiSourceLyricsProvider.artistSearchVariants("少女時代")
+        assertTrue("Reverse lookup must include Girls' Generation", zhAliases.any { it.equals("Girls' Generation", ignoreCase = true) })
+
+        // 2. CoverArtFetcher strictly uses notification/Spotify art — returns null when absent (zero online search)
+        val noArt = CoverArtFetcher.loadCoverArtBlocking(
+            context = context,
+            title = "Gee_NoNotifCover_Test",
+            artist = "Girls' Generation",
+            embeddedBitmap = null,
+            artUriString = null
+        )
+        assertNull("CoverArtFetcher must return null without notification/Spotify cover", noArt)
+
+        // 3. LiveLyricsNotificationManager: "歌名 - 歌手" header + credit metadata filtered out of lyric body
+        val creditDoc = LyricsDocument(
+            title = "在這座城市遺失了你",
+            artist = "告五人",
+            lines = listOf(
+                LyricLine(startMs = 0L, endMs = 4000L, text = "詞：潘雲安"),
+                LyricLine(startMs = 21436L, endMs = 30079L, text = "三番故里 窗外雨滴打破細碎的玻璃")
+            )
+        )
+        val stateAtCredit = LyricsPlaybackState(
+            document = creditDoc,
+            currentLineIndex = 0,
+            positionMs = 1500L,
+            isPlaying = true
+        )
+        assertEquals("在這座城市遺失了你 - 告五人", LiveLyricsNotificationManager.formatTrackHeader(stateAtCredit))
+        assertEquals("♪", LiveLyricsNotificationManager.resolveSystemScrollText(stateAtCredit))
+
+        val stateAtLyric = stateAtCredit.copy(currentLineIndex = 1, positionMs = 22000L)
+        assertEquals("三番故里 窗外雨滴打破細碎的玻璃", LiveLyricsNotificationManager.resolveSystemScrollText(stateAtLyric))
+
+        // 4. Exact 3-state marquee edge fade rule
+        assertEquals(false to false, computeMarqueeEdgeFade(isOverflowing = false, offsetPx = 0f, maxScrollPx = 0f))
+        assertEquals(false to true, computeMarqueeEdgeFade(isOverflowing = true, offsetPx = 0f, maxScrollPx = 200f))
+        assertEquals(true to true, computeMarqueeEdgeFade(isOverflowing = true, offsetPx = 95f, maxScrollPx = 200f))
+        assertEquals(false to false, computeMarqueeEdgeFade(isOverflowing = true, offsetPx = 200f, maxScrollPx = 200f))
+
+        // 5. Track-change state clear resets logs & matched candidates cleanly
+        MultiSourceLyricsProvider.clearCurrentTrackFetchState()
+        assertTrue(MultiSourceLyricsProvider.lastFetchLogs.value.isEmpty())
+        assertTrue(MultiSourceLyricsProvider.matchedSourceCandidates.value.isEmpty())
+    }
 }
+

@@ -8,7 +8,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -34,8 +33,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -144,6 +147,15 @@ fun LyricsStageScreen(
     hasLiveMicSignal: Boolean = false,
     captureStatusText: String = "",
     fetchLogs: List<SourceFetchLog> = emptyList(),
+    matchedSourceCandidates: List<com.example.data.remote.MatchedSourceCandidate> = emptyList(),
+    isProbingAllSources: Boolean = false,
+    onProbeAllSources: () -> Unit = {},
+    onSelectMatchedSource: (com.example.data.remote.MatchedSourceCandidate) -> Unit = {},
+    libraryTracks: List<com.example.data.local.CachedLyricEntity> = emptyList(),
+    onSelectCachedTrack: (com.example.data.local.CachedLyricEntity) -> Unit = {},
+    onDeleteCachedTrack: (Long) -> Unit = {},
+    onDeleteCachedTracks: (List<Long>) -> Unit = {},
+    onSaveCustomLrc: (id: Long, title: String, artist: String, rawLrc: String) -> Unit = { _, _, _, _ -> },
     isVisualizerActive: Boolean = false,
     onTogglePlayPause: () -> Unit,
     onPrevTrack: () -> Unit,
@@ -390,14 +402,11 @@ fun LyricsStageScreen(
                             }
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
+                                com.example.ui.components.EdgeFadingMarqueeText(
                                     text = state.displayTitle,
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = Color.White,
-                                    maxLines = 1,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .basicMarquee(iterations = Int.MAX_VALUE)
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                                 Text(
                                     text = state.displayArtist,
@@ -411,56 +420,8 @@ fun LyricsStageScreen(
 
                         Spacer(modifier = Modifier.width(6.dp))
 
-                        // Single Top-Right Time Offset control (-0.5s / value / +0.5s) + optional Refresh + Settings
+                        // Top-right optional Refresh + Settings (time offset moved exclusively to Settings)
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            val totalOffsetMs = prefs.lyricOffsetMs + prefs.globalLyricDelayMs
-                            val offsetSecLabel = if (totalOffsetMs == 0L) "0.0s" else "%+.1fs".format(totalOffsetMs / 1000f)
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = Color.White.copy(alpha = 0.14f),
-                                border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.18f)),
-                                modifier = Modifier.testTag("stage_offset_badge")
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .clip(RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp))
-                                            .clickable { onAdjustOffset(-500L) }
-                                            .padding(horizontal = 8.dp, vertical = 6.dp)
-                                            .testTag("offset_minus_button")
-                                    ) {
-                                        Text(
-                                            text = "-0.5s",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = Color.White.copy(alpha = 0.90f)
-                                        )
-                                    }
-                                    Text(
-                                        text = offsetSecLabel,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                        color = Color(0xFFFFF1E0),
-                                        modifier = Modifier.padding(horizontal = 2.dp)
-                                    )
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .clip(RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp))
-                                            .clickable { onAdjustOffset(500L) }
-                                            .padding(horizontal = 8.dp, vertical = 6.dp)
-                                            .testTag("offset_plus_button")
-                                    ) {
-                                        Text(
-                                            text = "+0.5s",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = Color.White.copy(alpha = 0.90f)
-                                        )
-                                    }
-                                }
-                            }
-
                             if (prefs.showRefreshButtonOnStage) {
                                 IconButton(
                                     onClick = onRefreshPlaybackAndLyrics,
@@ -1216,6 +1177,15 @@ fun LyricsStageScreen(
     }
 
     if (showSourceSwitcherSheet) {
+        LaunchedEffect(state.document?.title, state.document?.artist) {
+            onProbeAllSources()
+        }
+        var showDiagLogs by remember { mutableStateOf(false) }
+        val activeSourceNormalized = remember(state.document?.sourceLabel, state.document?.formatLabel) {
+            (state.document?.sourceLabel?.ifBlank { state.document?.formatLabel.orEmpty() } ?: "")
+                .removeSuffix(" · 手動")
+                .trim()
+        }
         ModalBottomSheet(
             onDismissRequest = { showSourceSwitcherSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -1226,27 +1196,207 @@ fun LyricsStageScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(max = 580.dp)
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp)
             ) {
-                Text(
-                    text = "各來源歌詞命中結果",
-                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "切換歌詞來源",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                        )
+                        Text(
+                            text = "${state.displayTitle} · ${state.displayArtist}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (isProbingAllSources) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = Color(0xFF34D399),
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "探測中…",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF34D399)
+                            )
+                        }
+                    }
+                }
+
                 Text(
                     text = "目前採用：${state.document?.sourceLabel?.ifBlank { state.document?.formatLabel ?: "未知" } ?: "尚未載入"}",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = Color(0xFF34D399)
                 )
-                if (fetchLogs.isEmpty()) {
-                    Text(
-                        text = "尚無最近抓取紀錄，請點右上角「重新整理」或前往曲庫手動搜尋切換。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.7f)
-                    )
+
+                if (matchedSourceCandidates.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color.White.copy(alpha = 0.06f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (isProbingAllSources) {
+                                "正在向所有已啟用詞源查詢目前歌曲的可切換版本…"
+                            } else {
+                                "目前歌曲尚無其他命中來源，可點下方按鈕手動搜尋或重新整理。"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.74f),
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
                 } else {
-                    com.example.ui.components.SourceFetchLogList(logs = fetchLogs.take(8))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        matchedSourceCandidates.forEach { candidate ->
+                            val candNormalized = candidate.sourceLabel.removeSuffix(" · 手動").trim()
+                            val isActive = activeSourceNormalized.isNotBlank() &&
+                                (candNormalized.equals(activeSourceNormalized, ignoreCase = true) ||
+                                    activeSourceNormalized.startsWith(candNormalized.substringBefore("・"), ignoreCase = true) &&
+                                    candidate.hasWordTiming == (state.document?.hasWordTiming == true))
+                            Surface(
+                                onClick = {
+                                    onSelectMatchedSource(candidate)
+                                    showSourceSwitcherSheet = false
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (isActive) Color(0xFF064E3B).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.07f),
+                                border = BorderStroke(
+                                    width = if (isActive) 1.5.dp else 1.dp,
+                                    color = if (isActive) Color(0xFF34D399) else Color.White.copy(alpha = 0.14f)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("matched_source_card_${candidate.provider.name.lowercase()}")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                                ) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                text = candidate.sourceLabel.substringBefore("・").ifBlank { candidate.provider.label },
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = Color.White
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = if (candidate.hasWordTiming) {
+                                                    Color(0xFF065F46).copy(alpha = 0.85f)
+                                                } else {
+                                                    Color(0xFF78350F).copy(alpha = 0.85f)
+                                                }
+                                            ) {
+                                                Text(
+                                                    text = if (candidate.hasWordTiming) "逐字" else "逐行",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = if (candidate.hasWordTiming) Color(0xFFA7F3D0) else Color(0xFFFDE68A),
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                            if (isActive) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = Color(0xFF10B981)
+                                                ) {
+                                                    Text(
+                                                        text = "目前採用",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                        color = Color(0xFF042217),
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            text = "${candidate.matchedTitle} — ${candidate.matchedArtist}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color.White.copy(alpha = 0.82f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${candidate.lineCount} 行" +
+                                                if (candidate.wordCount > 0) " · ${candidate.wordCount} 逐字片段" else "",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White.copy(alpha = 0.62f)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    if (isActive) {
+                                        Icon(
+                                            imageVector = Icons.Filled.CheckCircle,
+                                            contentDescription = "目前採用來源",
+                                            tint = Color(0xFF34D399),
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "切換",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = Color(0xFF60A5FA)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
+
+                // Collapsible diagnostic logs for the active track only
+                Surface(
+                    onClick = { showDiagLogs = !showDiagLogs },
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.White.copy(alpha = 0.06f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("stage_source_toggle_logs")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = "本曲詞源查詢診斷 Log (${fetchLogs.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White
+                        )
+                        Icon(
+                            imageVector = if (showDiagLogs) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                            contentDescription = "展開或收合診斷記錄",
+                            tint = Color.White.copy(alpha = 0.8f)
+                        )
+                    }
+                }
+                if (showDiagLogs) {
+                    com.example.ui.components.SourceFetchLogList(logs = fetchLogs.take(12))
+                }
+
                 if (onOpenLibrary != null) {
                     OutlinedButton(
                         onClick = {
@@ -1260,7 +1410,7 @@ fun LyricsStageScreen(
                     ) {
                         Icon(Icons.Outlined.Search, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("前往搜尋曲庫手動切換歌詞")
+                        Text("前往線上搜尋手動套用歌詞")
                     }
                 }
             }
@@ -1318,7 +1468,14 @@ fun LyricsStageScreen(
             onConnectSpotify = onConnectSpotify,
             onDisconnectSpotify = onDisconnectSpotify,
             onCopyTextMessage = onCopyTextMessage,
-            liveBeatValue = liveBeatValue
+            liveBeatValue = liveBeatValue,
+            currentTrackId = state.document?.id,
+            libraryTracks = libraryTracks,
+            onSelectCachedTrack = onSelectCachedTrack,
+            onDeleteCachedTrack = onDeleteCachedTrack,
+            onDeleteCachedTracks = onDeleteCachedTracks,
+            onSaveCustomLrc = onSaveCustomLrc,
+            onAdjustOffset = onAdjustOffset
         )
     }
 }

@@ -146,10 +146,18 @@ fun StageSettingsSheet(
     onConnectSpotify: (String) -> Unit = {},
     onDisconnectSpotify: () -> Unit = {},
     onCopyTextMessage: (String) -> Unit = {},
-    liveBeatValue: Float = 0f
+    liveBeatValue: Float = 0f,
+    currentTrackId: Long? = null,
+    libraryTracks: List<com.example.data.local.CachedLyricEntity> = emptyList(),
+    onSelectCachedTrack: (com.example.data.local.CachedLyricEntity) -> Unit = {},
+    onDeleteCachedTrack: (Long) -> Unit = {},
+    onDeleteCachedTracks: (List<Long>) -> Unit = {},
+    onSaveCustomLrc: (id: Long, title: String, artist: String, rawLrc: String) -> Unit = { _, _, _, _ -> },
+    onAdjustOffset: (Long) -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showLogsExpanded by remember { mutableStateOf(false) }
+    var showCacheManagerSheet by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -226,6 +234,46 @@ fun StageSettingsSheet(
                     }
                 }
 
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    val offsetSecLabel = if (prefs.lyricOffsetMs == 0L) "0.0s" else "%+.1fs".format(prefs.lyricOffsetMs / 1000f)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("目前歌曲時間軸偏移", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                        Text(
+                            text = "僅微調目前歌詞同步（目前 $offsetSecLabel）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.65f)
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { onAdjustOffset(-500L) },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("settings_track_offset_minus")
+                        ) { Text("-0.5s") }
+                        if (prefs.lyricOffsetMs != 0L) {
+                            TextButton(
+                                onClick = { onAdjustOffset(-prefs.lyricOffsetMs) },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("settings_track_offset_reset")
+                            ) { Text("歸零") }
+                        }
+                        OutlinedButton(
+                            onClick = { onAdjustOffset(500L) },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("settings_track_offset_plus")
+                        ) { Text("+0.5s") }
+                    }
+                }
+
                 SettingsSwitchRow(
                     title = "優先使用 Apple Music 式逐字歌詞",
                     subtitle = "優先查詢 BiniLyrics/lrc.red 與 BetterLyrics TTML；切換後會重抓歌詞",
@@ -270,21 +318,16 @@ fun StageSettingsSheet(
                     Text("清除自動歌詞快取（保留手動匯入／選定）")
                 }
 
-                if (onOpenLibrary != null) {
-                    OutlinedButton(
-                        onClick = {
-                            onDismiss()
-                            onOpenLibrary()
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_open_library_button")
-                    ) {
-                        Icon(Icons.Filled.LibraryMusic, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("曲庫／快取管理")
-                    }
+                OutlinedButton(
+                    onClick = { showCacheManagerSheet = true },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_open_cache_manager_button")
+                ) {
+                    Icon(Icons.Filled.LibraryMusic, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("管理已快取歌詞 (${libraryTracks.size})")
                 }
             }
 
@@ -968,6 +1011,23 @@ fun StageSettingsSheet(
                 }
             }
         }
+    }
+
+    if (showCacheManagerSheet) {
+        CacheManagerSheet(
+            currentTrackId = currentTrackId,
+            libraryTracks = libraryTracks,
+            onDismiss = { showCacheManagerSheet = false },
+            onSelectCachedTrack = { entity ->
+                onSelectCachedTrack(entity)
+                showCacheManagerSheet = false
+                onDismiss()
+            },
+            onDeleteTrack = onDeleteCachedTrack,
+            onDeleteTracks = onDeleteCachedTracks,
+            onClearAutoCacheOnly = onClearAutoCacheOnly,
+            onSaveCustomLrc = onSaveCustomLrc
+        )
     }
 }
 

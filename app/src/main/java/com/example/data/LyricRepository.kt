@@ -7,6 +7,7 @@ import com.example.data.lyrics.LyricsParser
 import com.example.data.model.LyricsDocument
 import com.example.data.model.LyricsProviderFilter
 import com.example.data.remote.LrcLibApi
+import com.example.data.remote.MatchedSourceCandidate
 import com.example.data.remote.MultiSourceLyricsProvider
 import com.example.data.remote.OnlineLyricCandidate
 import com.example.data.remote.ResolvedOnlineLyrics
@@ -18,6 +19,51 @@ class LyricRepository(
 ) {
     val cachedLyrics: Flow<List<CachedLyricEntity>> = lyricDao.observeAll()
     val lastFetchLogs = MultiSourceLyricsProvider.lastFetchLogs
+    val matchedSourceCandidates = MultiSourceLyricsProvider.matchedSourceCandidates
+    val isProbingAllSources = MultiSourceLyricsProvider.isProbingAllSources
+
+    fun clearCurrentTrackFetchState() {
+        MultiSourceLyricsProvider.clearCurrentTrackFetchState()
+    }
+
+    suspend fun probeAllSourcesForTrack(
+        title: String,
+        artist: String,
+        album: String,
+        durationMs: Long,
+        prefs: com.example.data.model.DisplayPreferences
+    ): List<MatchedSourceCandidate> {
+        return MultiSourceLyricsProvider.probeAllSourcesForTrack(
+            title = title,
+            artist = artist,
+            album = album,
+            durationMs = durationMs,
+            prefs = prefs
+        )
+    }
+
+    suspend fun saveManualSourceSelection(
+        trackTitle: String,
+        trackArtist: String,
+        candidate: MatchedSourceCandidate
+    ): LyricsDocument {
+        val (cacheTitle, cacheArtist) = canonicalCacheKey(trackTitle, trackArtist)
+        val existing = findCachedEntity(trackTitle, trackArtist, requiredTimingType = null)
+        val baseLabel = candidate.sourceLabel
+            .removeSuffix(" · 手動")
+            .trim()
+        val manualLabel = "$baseLabel · 手動"
+        val doc = persistResolved(
+            resolved = candidate.lyrics.copy(
+                title = cacheTitle,
+                artist = cacheArtist,
+                sourceLabel = manualLabel
+            ),
+            existingHint = existing,
+            preserveExactSourceLabel = true
+        )
+        return doc.copy(title = trackTitle.trim().ifBlank { doc.title }, artist = trackArtist.trim().ifBlank { doc.artist })
+    }
 
     suspend fun ensureStarterDataSeeded() {
         if (lyricDao.count() == 0) {
@@ -89,12 +135,13 @@ class LyricRepository(
         val trimmedArtist = artist.trim()
         val (cacheTitle, cacheArtist) = canonicalCacheKey(trimmedTitle, trimmedArtist)
 
-        // Check custom imported/edited entries first so user overrides are respected unless force-refetching
+        // Check custom imported/edited/manually-selected entries first so user overrides are respected unless force-refetching
         val anyCached = findCachedEntity(trimmedTitle, trimmedArtist, requiredTimingType = null)
-        val isCustomEntry = !forceRefetch && anyCached != null &&
-            (anyCached.source.contains("匯入") || anyCached.source.contains("編輯"))
+        val isCustomEntry = !forceRefetch && anyCached != null && isManualEntry(anyCached)
         if (isCustomEntry && anyCached != null) {
-            return entityToDocument(anyCached).copy(title = trimmedTitle, artist = trimmedArtist) to null
+            val doc = entityToDocument(anyCached).copy(title = trimmedTitle, artist = trimmedArtist)
+            MultiSourceLyricsProvider.seedCachedCandidate(doc)
+            return doc to null
         }
 
         if (prefs.preferWordByWordLyrics) {
@@ -104,7 +151,9 @@ class LyricRepository(
                 if (wordCached != null && isCacheVersionCurrent(wordCached, durationMs)) {
                     val doc = entityToDocument(wordCached)
                     if (doc.hasWordTiming) {
-                        return doc.copy(title = trimmedTitle, artist = trimmedArtist) to null
+                        val hydrated = doc.copy(title = trimmedTitle, artist = trimmedArtist)
+                        MultiSourceLyricsProvider.seedCachedCandidate(hydrated)
+                        return hydrated to null
                     }
                 }
             }
@@ -125,7 +174,7 @@ class LyricRepository(
                     resolved.copy(title = cacheTitle, artist = cacheArtist),
                     existingHint = staleLineCached ?: anyCached
                 )
-                return upgradedDoc.copy(title = trimmedTitle, artist = trimmedArtist) to resolved.coverUrl
+                return upgradedDoc.copy(title = trimmedTitle, artist = trimmedArtist) to null
             }
 
             // 3. All word sources failed: never permanently cache "not found"; only allow line fallback if enabled
@@ -138,11 +187,13 @@ class LyricRepository(
                     resolved.copy(title = cacheTitle, artist = cacheArtist),
                     existingHint = staleLineCached ?: anyCached
                 )
-                return savedLine.copy(title = trimmedTitle, artist = trimmedArtist) to resolved.coverUrl
+                return savedLine.copy(title = trimmedTitle, artist = trimmedArtist) to null
             }
 
             return if (forceRefetch) null else staleLineCached?.let {
-                entityToDocument(it).copy(title = trimmedTitle, artist = trimmedArtist) to null
+                val hydrated = entityToDocument(it).copy(title = trimmedTitle, artist = trimmedArtist)
+                MultiSourceLyricsProvider.seedCachedCandidate(hydrated)
+                hydrated to null
             }
         } else {
             // Line-synced preference mode: check "line" cache first, then "word" cache
@@ -151,7 +202,9 @@ class LyricRepository(
                     ?: findCachedEntity(trimmedTitle, trimmedArtist, requiredTimingType = "word")
                     ?: anyCached
                 if (cached != null && isCacheVersionCurrent(cached, durationMs)) {
-                    return entityToDocument(cached).copy(title = trimmedTitle, artist = trimmedArtist) to null
+                    val hydrated = entityToDocument(cached).copy(title = trimmedTitle, artist = trimmedArtist)
+                    MultiSourceLyricsProvider.seedCachedCandidate(hydrated)
+                    return hydrated to null
                 }
             }
 
@@ -196,7 +249,8 @@ class LyricRepository(
 
     private suspend fun persistResolved(
         resolved: ResolvedOnlineLyrics,
-        existingHint: CachedLyricEntity? = null
+        existingHint: CachedLyricEntity? = null,
+        preserveExactSourceLabel: Boolean = false
     ): LyricsDocument {
         val (cacheTitle, cacheArtist) = canonicalCacheKey(resolved.title, resolved.artist)
         val baseRaw = if (!resolved.translationLrc.isNullOrBlank()) {
@@ -214,12 +268,16 @@ class LyricRepository(
         )
         val isWord = parsedProbe.hasWordTiming || resolved.hasWordTiming
         val timingType = if (isWord) "word" else "line"
-        val cleanSourceLabel = resolved.sourceLabel
-            .substringBefore("・")
-            .substringBefore(" ·")
-            .trim()
-            .ifBlank { resolved.sourceLabel.trim() }
-            .let { "$it・${if (isWord) "逐字" else "逐行"}" }
+        val cleanSourceLabel = if (preserveExactSourceLabel) {
+            resolved.sourceLabel.trim()
+        } else {
+            resolved.sourceLabel
+                .substringBefore("・")
+                .substringBefore(" ·")
+                .trim()
+                .ifBlank { resolved.sourceLabel.trim() }
+                .let { "$it・${if (isWord) "逐字" else "逐行"}" }
+        }
 
         // Replace any existing row sharing the canonical key (so stale "line" cache is overwritten by "word")
         val existing = existingHint ?: findCachedEntity(cacheTitle, cacheArtist, requiredTimingType = null)

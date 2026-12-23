@@ -8,7 +8,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -147,6 +146,12 @@ fun HomeScreen(
     onDisconnectSpotify: () -> Unit = {},
     onCopyTextMessage: (String) -> Unit = {},
     liveBeatValue: Float = beatEnergy,
+    libraryTracks: List<com.example.data.local.CachedLyricEntity> = emptyList(),
+    onSelectCachedTrack: (com.example.data.local.CachedLyricEntity) -> Unit = {},
+    onDeleteCachedTrack: (Long) -> Unit = {},
+    onDeleteCachedTracks: (List<Long>) -> Unit = {},
+    onSaveCustomLrc: (id: Long, title: String, artist: String, rawLrc: String) -> Unit = { _, _, _, _ -> },
+    onAdjustOffset: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val prefs = state.preferences
@@ -196,7 +201,7 @@ fun HomeScreen(
                             ),
                             color = Color.White
                         )
-                        Text(
+                        com.example.ui.components.EdgeFadingMarqueeText(
                             text = if (hasActiveTrack) {
                                 "${state.displayTitle} · ${state.displayArtist}"
                             } else {
@@ -204,10 +209,7 @@ fun HomeScreen(
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFF8E8E93),
-                            maxLines = 1,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .basicMarquee(iterations = Int.MAX_VALUE)
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
 
@@ -506,7 +508,14 @@ fun HomeScreen(
             onClearCustomFont = onClearCustomFont,
             onStageFontWeightChange = onStageFontWeightChange,
             onStageLetterSpacingChange = onStageLetterSpacingChange,
-            onStageLineHeightChange = onStageLineHeightChange
+            onStageLineHeightChange = onStageLineHeightChange,
+            currentTrackId = state.document?.id,
+            libraryTracks = libraryTracks,
+            onSelectCachedTrack = onSelectCachedTrack,
+            onDeleteCachedTrack = onDeleteCachedTrack,
+            onDeleteCachedTracks = onDeleteCachedTracks,
+            onSaveCustomLrc = onSaveCustomLrc,
+            onAdjustOffset = onAdjustOffset
         )
     }
 }

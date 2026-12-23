@@ -108,6 +108,8 @@ class MainActivity : ComponentActivity() {
                 val isAudioPulseListening by viewModel.isAudioPulseListening.collectAsStateWithLifecycle()
                 val captureStatusText by viewModel.captureStatusText.collectAsStateWithLifecycle()
                 val fetchLogs by viewModel.fetchLogs.collectAsStateWithLifecycle()
+                val matchedSourceCandidates by viewModel.matchedSourceCandidates.collectAsStateWithLifecycle()
+                val isProbingAllSources by viewModel.isProbingAllSources.collectAsStateWithLifecycle()
                 val libraryTracks by viewModel.libraryTracks.collectAsStateWithLifecycle()
                 val selectedProvider by viewModel.selectedProvider.collectAsStateWithLifecycle()
                 val searchState by viewModel.searchState.collectAsStateWithLifecycle()
@@ -145,6 +147,8 @@ class MainActivity : ComponentActivity() {
                         isAudioPulseListening = isAudioPulseListening,
                         captureStatusText = captureStatusText,
                         fetchLogs = fetchLogs,
+                        matchedSourceCandidates = matchedSourceCandidates,
+                        isProbingAllSources = isProbingAllSources,
                         libraryTracks = libraryTracks,
                         selectedProvider = selectedProvider,
                         searchState = searchState,
@@ -354,6 +358,8 @@ private fun MainAppShell(
     isAudioPulseListening: Boolean,
     captureStatusText: String,
     fetchLogs: List<com.example.data.model.SourceFetchLog>,
+    matchedSourceCandidates: List<com.example.data.remote.MatchedSourceCandidate>,
+    isProbingAllSources: Boolean,
     libraryTracks: List<com.example.data.local.CachedLyricEntity>,
     selectedProvider: com.example.data.model.LyricsProviderFilter,
     searchState: com.example.ui.SearchUiState,
@@ -540,13 +546,11 @@ private fun MainAppShell(
                         "library" -> {
                             Column(modifier = Modifier.fillMaxSize()) {
                                 SubScreenTopBar(
-                                    title = "搜尋曲庫",
+                                    title = "線上搜尋歌詞",
                                     onBack = { subScreen = "home" },
                                     testTag = "library_back_button"
                                 )
                                 LibrarySearchScreen(
-                                    currentTrackId = playbackState.document?.id,
-                                    libraryTracks = libraryTracks,
                                     selectedProvider = selectedProvider,
                                     searchState = searchState,
                                     downloadingCandidateId = downloadingCandidateId,
@@ -561,13 +565,6 @@ private fun MainAppShell(
                                             showLyricsStage = true
                                         }
                                     },
-                                    onSelectCachedTrack = { entity ->
-                                        viewModel.playCachedTrack(entity)
-                                        stageDragReveal = 0f
-                                        showLyricsStage = true
-                                    },
-                                    onDeleteTrack = viewModel::deleteTrack,
-                                    onDeleteTracks = viewModel::deleteTracks,
                                     onPickLrcFile = {
                                         lrcFilePickerLauncher.launch(arrayOf("text/*", "application/octet-stream", "application/xml"))
                                     },
@@ -713,7 +710,21 @@ private fun MainAppShell(
                                 onConnectSpotify = onLaunchSpotifyAuth,
                                 onDisconnectSpotify = viewModel::disconnectSpotify,
                                 onCopyTextMessage = viewModel::showMessage,
-                                liveBeatValue = liveRenderedBeatValue
+                                liveBeatValue = liveRenderedBeatValue,
+                                libraryTracks = libraryTracks,
+                                onSelectCachedTrack = { entity ->
+                                    viewModel.playCachedTrack(entity)
+                                    stageDragReveal = 0f
+                                    showLyricsStage = true
+                                },
+                                onDeleteCachedTrack = viewModel::deleteTrack,
+                                onDeleteCachedTracks = viewModel::deleteTracks,
+                                onSaveCustomLrc = { id, title, artist, raw ->
+                                    viewModel.saveCustomLrc(id, title, artist, raw)
+                                    stageDragReveal = 0f
+                                    showLyricsStage = true
+                                },
+                                onAdjustOffset = viewModel::adjustOffset
                             )
                         }
                     }
@@ -731,6 +742,19 @@ private fun MainAppShell(
                 hasLiveMicSignal = hasLiveMicSignal,
                 captureStatusText = captureStatusText,
                 fetchLogs = fetchLogs,
+                matchedSourceCandidates = matchedSourceCandidates,
+                isProbingAllSources = isProbingAllSources,
+                onProbeAllSources = viewModel::probeAllSourcesForCurrentTrack,
+                onSelectMatchedSource = viewModel::selectMatchedSourceCandidate,
+                libraryTracks = libraryTracks,
+                onSelectCachedTrack = { entity ->
+                    viewModel.playCachedTrack(entity)
+                },
+                onDeleteCachedTrack = viewModel::deleteTrack,
+                onDeleteCachedTracks = viewModel::deleteTracks,
+                onSaveCustomLrc = { id, title, artist, raw ->
+                    viewModel.saveCustomLrc(id, title, artist, raw)
+                },
                 isVisualizerActive = isAudioPulseListening,
                 onTogglePlayPause = viewModel::togglePlayPause,
                 onPrevTrack = viewModel::previousTrack,

@@ -53,6 +53,19 @@ data class AutoFetchOutcome(
     val logs: List<SourceFetchLog>
 )
 
+data class MatchedSourceCandidate(
+    val id: String,
+    val provider: LyricsProviderFilter,
+    val sourceLabel: String,
+    val timingType: String,
+    val hasWordTiming: Boolean,
+    val lineCount: Int,
+    val wordCount: Int,
+    val matchedTitle: String,
+    val matchedArtist: String,
+    val lyrics: ResolvedOnlineLyrics
+)
+
 /**
  * Zero-config multi-source synced lyrics aggregator following the PDF word-first spec:
  * 1. BiniLyrics / lrc.red TTML (`timing_type == "word"`)
@@ -66,6 +79,108 @@ object MultiSourceLyricsProvider {
 
     private val _lastFetchLogs = MutableStateFlow<List<SourceFetchLog>>(emptyList())
     val lastFetchLogs: StateFlow<List<SourceFetchLog>> = _lastFetchLogs.asStateFlow()
+
+    private val _matchedSourceCandidates = MutableStateFlow<List<MatchedSourceCandidate>>(emptyList())
+    val matchedSourceCandidates: StateFlow<List<MatchedSourceCandidate>> = _matchedSourceCandidates.asStateFlow()
+
+    private val _isProbingAllSources = MutableStateFlow(false)
+    val isProbingAllSources: StateFlow<Boolean> = _isProbingAllSources.asStateFlow()
+
+    fun clearCurrentTrackFetchState() {
+        _lastFetchLogs.value = emptyList()
+        _matchedSourceCandidates.value = emptyList()
+        _isProbingAllSources.value = false
+    }
+
+    fun seedCachedCandidate(document: com.example.data.model.LyricsDocument) {
+        if (document.lines.isEmpty() || document.title.isBlank()) return
+        val label = document.sourceLabel.ifBlank { document.formatLabel }
+        val inferredProvider = when {
+            label.contains("BiniLyrics", ignoreCase = true) -> LyricsProviderFilter.BINILYRICS
+            label.contains("BetterLyrics QQ", ignoreCase = true) || label.contains("QRC", ignoreCase = true) -> LyricsProviderFilter.BETTER_LYRICS_QQ
+            label.contains("BetterLyrics", ignoreCase = true) -> LyricsProviderFilter.BETTER_LYRICS
+            label.contains("Unison", ignoreCase = true) -> LyricsProviderFilter.UNISON
+            label.contains("網易", ignoreCase = true) || label.contains("YRC", ignoreCase = true) -> LyricsProviderFilter.NETEASE
+            label.contains("QQ", ignoreCase = true) -> LyricsProviderFilter.QQ_MUSIC
+            label.contains("lrc.red", ignoreCase = true) -> LyricsProviderFilter.LRC_RED
+            label.contains("LRCLIB", ignoreCase = true) -> LyricsProviderFilter.LRCLIB
+            label.contains("Apple", ignoreCase = true) -> LyricsProviderFilter.APPLE_MUSIC
+            label.contains("Musixmatch", ignoreCase = true) -> LyricsProviderFilter.MUSIXMATCH
+            else -> LyricsProviderFilter.ALL
+        }
+        val realWord = document.hasWordTiming
+        val wordCount = document.lines.sumOf { it.syllables.size }
+        val lineCount = document.lines.count { !it.isInstrumental }
+        val candidate = MatchedSourceCandidate(
+            id = "cached|${inferredProvider.name}|${label}|$lineCount",
+            provider = inferredProvider,
+            sourceLabel = label,
+            timingType = if (realWord) "word" else "line",
+            hasWordTiming = realWord,
+            lineCount = lineCount,
+            wordCount = wordCount,
+            matchedTitle = document.title,
+            matchedArtist = document.artist,
+            lyrics = ResolvedOnlineLyrics(
+                title = document.title,
+                artist = document.artist,
+                album = document.album,
+                durationMs = document.durationMs,
+                rawLyrics = document.rawLrc,
+                translationLrc = null,
+                sourceLabel = label,
+                coverUrl = null,
+                hasWordTiming = realWord
+            )
+        )
+        recordMatchedCandidate(candidate)
+    }
+
+    private fun toMatchedCandidate(
+        provider: LyricsProviderFilter,
+        resolved: ResolvedOnlineLyrics
+    ): MatchedSourceCandidate {
+        val parsed = com.example.data.lyrics.LyricsParser.parse(
+            rawText = resolved.rawLyrics,
+            fallbackTitle = resolved.title,
+            fallbackArtist = resolved.artist,
+            fallbackAlbum = resolved.album,
+            fallbackDurationMs = resolved.durationMs
+        )
+        val realWord = parsed.hasWordTiming || resolved.hasWordTiming
+        val wordCount = parsed.lines.sumOf { it.syllables.size }
+        val lineCount = parsed.lines.count { !it.isInstrumental }
+        val normalizedLabel = normalizeSourceTimingLabel(resolved.sourceLabel, realWord)
+        return MatchedSourceCandidate(
+            id = "${provider.name}|${normalizedLabel}|${resolved.title.lowercase()}|$lineCount",
+            provider = provider,
+            sourceLabel = normalizedLabel,
+            timingType = if (realWord) "word" else "line",
+            hasWordTiming = realWord,
+            lineCount = lineCount,
+            wordCount = wordCount,
+            matchedTitle = resolved.title,
+            matchedArtist = resolved.artist,
+            lyrics = resolved.copy(sourceLabel = normalizedLabel, hasWordTiming = realWord)
+        )
+    }
+
+    private fun recordMatchedCandidate(candidate: MatchedSourceCandidate) {
+        val current = _matchedSourceCandidates.value
+        val updated = buildList {
+            var replaced = false
+            for (existing in current) {
+                if (existing.provider == candidate.provider) {
+                    add(candidate)
+                    replaced = true
+                } else {
+                    add(existing)
+                }
+            }
+            if (!replaced) add(candidate)
+        }
+        _matchedSourceCandidates.value = updated
+    }
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -615,6 +730,7 @@ object MultiSourceLyricsProvider {
                 val foundWord = fetchForSource(idx, cfg, requireWordTiming = true)
                 if (foundWord != null && foundWord.lyrics.hasWordTiming) {
                     _lastFetchLogs.value = logs.toList()
+                    _matchedSourceCandidates.value = listOf(toMatchedCandidate(cfg.provider, foundWord.lyrics))
                     return@coroutineScope AutoFetchOutcome(foundWord.lyrics, logs.toList())
                 }
             }
@@ -622,6 +738,7 @@ object MultiSourceLyricsProvider {
             // Phase 2: All word-capable sources failed -> ONLY query line sources if explicitly enabled!
             if (!lineSourcesEnabled) {
                 _lastFetchLogs.value = logs.toList()
+                _matchedSourceCandidates.value = emptyList()
                 return@coroutineScope AutoFetchOutcome(null, logs.toList())
             }
 
@@ -630,10 +747,12 @@ object MultiSourceLyricsProvider {
                 val foundLine = fetchForSource(idx, cfg, requireWordTiming = false)
                 if (foundLine != null) {
                     _lastFetchLogs.value = logs.toList()
+                    _matchedSourceCandidates.value = listOf(toMatchedCandidate(cfg.provider, foundLine.lyrics))
                     return@coroutineScope AutoFetchOutcome(foundLine.lyrics, logs.toList())
                 }
             }
             _lastFetchLogs.value = logs.toList()
+            _matchedSourceCandidates.value = emptyList()
             return@coroutineScope AutoFetchOutcome(null, logs.toList())
         }
 
@@ -642,11 +761,227 @@ object MultiSourceLyricsProvider {
             val found = fetchForSource(idx, cfg, requireWordTiming = false)
             if (found != null) {
                 _lastFetchLogs.value = logs.toList()
+                _matchedSourceCandidates.value = listOf(toMatchedCandidate(cfg.provider, found.lyrics))
                 return@coroutineScope AutoFetchOutcome(found.lyrics, logs.toList())
             }
         }
         _lastFetchLogs.value = logs.toList()
+        _matchedSourceCandidates.value = emptyList()
         AutoFetchOutcome(null, logs.toList())
+    }
+
+    /**
+     * Queries ALL enabled lyrics sources in parallel for the current song so the Stage
+     * Source Switcher sheet presents clickable cards for every provider that has a match,
+     * while respecting lineSourcesEnabled (never querying LRCLIB when disabled).
+     */
+    suspend fun probeAllSourcesForTrack(
+        title: String,
+        artist: String,
+        durationMs: Long,
+        prefs: com.example.data.model.DisplayPreferences,
+        album: String = ""
+    ): List<MatchedSourceCandidate> = coroutineScope {
+        val cleanedTitle = cleanQueryTitle(title).ifBlank { title.trim() }
+        val cleanArtist = cleanArtistName(artist)
+        if (cleanedTitle.isBlank()) return@coroutineScope emptyList()
+
+        val lineSourcesEnabled = prefs.lineSourcesEnabled
+        val enabledConfigs = prefs.sourceConfigs.filter { cfg ->
+            cfg.enabled &&
+                cfg.provider != LyricsProviderFilter.LYRICS_PLUS &&
+                (cfg.provider != LyricsProviderFilter.APPLE_MUSIC || prefs.appleMusicToken.isNotBlank()) &&
+                (cfg.provider != LyricsProviderFilter.LRCLIB || lineSourcesEnabled)
+        }
+        if (enabledConfigs.isEmpty()) return@coroutineScope emptyList()
+
+        _isProbingAllSources.value = true
+        try {
+            val existingByProvider = _matchedSourceCandidates.value.associateBy { it.provider }
+            val probeLogs = mutableListOf<SourceFetchLog>()
+            val artistVariants = artistSearchVariants(cleanArtist).ifEmpty { listOf(cleanArtist) }
+
+            val deferred = enabledConfigs.map { cfg ->
+                async {
+                    existingByProvider[cfg.provider]?.let { return@async it }
+                    val requireWord = prefs.preferWordByWordLyrics &&
+                        cfg.provider.supportsNativeWordByWord &&
+                        cfg.wordByWordEnabled
+                    val allowWord = prefs.preferWordByWordLyrics && cfg.wordByWordEnabled
+                    withTimeoutOrNull(12_000L) {
+                        val resolved: ResolvedOnlineLyrics? = when (cfg.provider) {
+                            LyricsProviderFilter.BINILYRICS -> {
+                                val out = BiniLyricsProvider.findBestForMediaWithLog(
+                                    title = title,
+                                    artist = cleanArtist,
+                                    album = album,
+                                    durationMs = durationMs,
+                                    allowWordByWord = allowWord,
+                                    requireWordTiming = requireWord
+                                )
+                                synchronized(probeLogs) { probeLogs.add(out.log) }
+                                out.lyrics
+                            }
+                            LyricsProviderFilter.BETTER_LYRICS -> {
+                                var hit: ResolvedOnlineLyrics? = null
+                                for (v in artistVariants) {
+                                    val r = BetterLyricsProvider.fetchTtmlWithDiagnostics(title, v, album, durationMs)
+                                    val d = r.diagnostic
+                                    synchronized(probeLogs) {
+                                        probeLogs.add(
+                                            SourceFetchLog(
+                                                source = "BetterLyrics TTML",
+                                                query = "s=$cleanedTitle&a=$v&al=$album&d=${durationMs / 1000L}",
+                                                httpStatus = d.httpStatus,
+                                                resultCount = if (d.accepted) 1 else 0,
+                                                selectedTitle = if (d.accepted) title else "",
+                                                timingType = d.timingType,
+                                                wordCount = d.syllableCount,
+                                                accepted = d.accepted,
+                                                reason = d.reason
+                                            )
+                                        )
+                                    }
+                                    if (r.lyrics != null && r.lyrics.hasWordTiming && r.lyrics.rawLyrics.isNotBlank()) {
+                                        hit = r.lyrics
+                                        break
+                                    }
+                                }
+                                hit
+                            }
+                            LyricsProviderFilter.BETTER_LYRICS_QQ -> {
+                                var hit: ResolvedOnlineLyrics? = null
+                                for (v in artistVariants) {
+                                    val r = BetterLyricsProvider.fetchQqQrcWithDiagnostics(title, v, album, durationMs)
+                                    val d = r.diagnostic
+                                    synchronized(probeLogs) {
+                                        probeLogs.add(
+                                            SourceFetchLog(
+                                                source = "BetterLyrics QQ QRC",
+                                                query = "s=$cleanedTitle&a=$v&al=$album&d=${durationMs / 1000L}",
+                                                httpStatus = d.httpStatus,
+                                                resultCount = if (d.accepted) 1 else 0,
+                                                selectedTitle = if (d.accepted) title else "",
+                                                timingType = d.timingType,
+                                                wordCount = d.syllableCount,
+                                                accepted = d.accepted,
+                                                reason = d.reason
+                                            )
+                                        )
+                                    }
+                                    if (r.lyrics != null && r.lyrics.hasWordTiming && r.lyrics.rawLyrics.isNotBlank()) {
+                                        hit = r.lyrics
+                                        break
+                                    }
+                                }
+                                hit
+                            }
+                            LyricsProviderFilter.UNISON -> {
+                                var hit: ResolvedOnlineLyrics? = null
+                                for (v in artistVariants) {
+                                    val r = BetterLyricsProvider.fetchUnisonWithDiagnostics(title, v, album, durationMs)
+                                    val d = r.diagnostic
+                                    synchronized(probeLogs) {
+                                        probeLogs.add(
+                                            SourceFetchLog(
+                                                source = "Unison",
+                                                query = "song=$cleanedTitle&artist=$v",
+                                                httpStatus = d.httpStatus,
+                                                resultCount = if (d.accepted) 1 else 0,
+                                                selectedTitle = if (d.accepted) title else "",
+                                                timingType = d.timingType,
+                                                wordCount = d.syllableCount,
+                                                accepted = d.accepted,
+                                                reason = d.reason
+                                            )
+                                        )
+                                    }
+                                    if (r.lyrics != null && r.lyrics.hasWordTiming && r.lyrics.rawLyrics.isNotBlank()) {
+                                        hit = r.lyrics
+                                        break
+                                    }
+                                }
+                                hit
+                            }
+                            else -> {
+                                var hit: ResolvedOnlineLyrics? = null
+                                for (v in artistVariants) {
+                                    val q = "$cleanedTitle $v".trim()
+                                    if (q.isEmpty()) continue
+                                    val rawCands = when (cfg.provider) {
+                                        LyricsProviderFilter.NETEASE -> searchNetEase(q)
+                                        LyricsProviderFilter.QQ_MUSIC -> searchQQMusic(q)
+                                        LyricsProviderFilter.LRC_RED -> LrcRedLyricsProvider.search(q)
+                                        LyricsProviderFilter.AMLL -> {
+                                            val exact = AmllLyricsProvider.findExactForMedia(cleanedTitle, v, durationMs)
+                                            if (exact != null) listOf(exact) else AmllLyricsProvider.search(q)
+                                        }
+                                        LyricsProviderFilter.APPLE_MUSIC -> AppleMusicLyricsProvider.search(q, prefs.appleMusicToken)
+                                        LyricsProviderFilter.MUSIXMATCH -> MusixmatchLyricsProvider.search(q, prefs.musixmatchToken)
+                                        LyricsProviderFilter.LRCLIB -> if (lineSourcesEnabled) searchLrcLib(q) else emptyList()
+                                        else -> emptyList()
+                                    }
+                                    val ranked = rawCands
+                                        .map { it to scoreCandidateMatch(it, title, artist, durationMs) }
+                                        .sortedByDescending { it.second }
+                                        .filter { it.second >= prefs.minMatchLevel.minScore }
+                                    for ((cand, score) in ranked.take(3)) {
+                                        val res = resolveLyrics(
+                                            candidate = cand,
+                                            appleMusicToken = prefs.appleMusicToken,
+                                            musixmatchToken = prefs.musixmatchToken,
+                                            allowWordByWord = allowWord,
+                                            requireWordTiming = requireWord
+                                        )
+                                        if (res != null && res.rawLyrics.isNotBlank()) {
+                                            hit = res
+                                            synchronized(probeLogs) {
+                                                probeLogs.add(
+                                                    SourceFetchLog(
+                                                        source = cfg.provider.label,
+                                                        query = q,
+                                                        httpStatus = 200,
+                                                        resultCount = rawCands.size,
+                                                        selectedTitle = "${cand.title} (${cand.artist})",
+                                                        timingType = if (res.hasWordTiming) "word" else "line",
+                                                        accepted = true,
+                                                        reason = "匹配成功（score=$score）"
+                                                    )
+                                                )
+                                            }
+                                            break
+                                        }
+                                    }
+                                    if (hit != null) break
+                                }
+                                hit
+                            }
+                        }
+                        resolved?.takeIf { it.rawLyrics.isNotBlank() }?.let { toMatchedCandidate(cfg.provider, it) }
+                    }
+                }
+            }
+
+            val results = deferred.awaitAll().filterNotNull()
+            val merged = buildList {
+                val seen = LinkedHashSet<LyricsProviderFilter>()
+                for (c in _matchedSourceCandidates.value) {
+                    if (seen.add(c.provider)) add(c)
+                }
+                for (c in results) {
+                    if (seen.add(c.provider)) add(c)
+                }
+            }
+            _matchedSourceCandidates.value = merged
+            if (probeLogs.isNotEmpty()) {
+                val existingLogs = _lastFetchLogs.value
+                val combined = (existingLogs + probeLogs).distinctBy { "${it.source}|${it.query}|${it.accepted}" }
+                _lastFetchLogs.value = combined
+            }
+            merged
+        } finally {
+            _isProbingAllSources.value = false
+        }
     }
 
     /**
@@ -710,78 +1045,138 @@ object MultiSourceLyricsProvider {
     }
 
     /**
-     * Known English → Traditional Chinese artist aliases applied before querying
-     * and treated as identical during result matching and cache deduplication.
+     * Extensible multilingual artist alias equivalence groups.
+     * The first element in each group is the preferred canonical display/cache alias;
+     * ALL names in a group are treated as identical during multi-source querying,
+     * candidate matching, and cache lookup (e.g. Girls' Generation = 少女時代 = 소녀시대 = SNSD).
      */
-    private val ARTIST_ALIAS_MAP: List<Pair<String, String>> = listOf(
-        "Amazing Show" to "美秀集團",
-        "PA PUN BAND" to "怕胖團",
-        "Wendy Wander" to "溫蒂漫步"
+    private val ARTIST_ALIAS_GROUPS: List<List<String>> = listOf(
+        listOf("美秀集團", "Amazing Show"),
+        listOf("怕胖團", "PA PUN BAND", "Pa Pun Band"),
+        listOf("溫蒂漫步", "Wendy Wander"),
+        listOf("少女時代", "Girls' Generation", "Girls Generation", "소녀시대", "SNSD"),
+        listOf("告五人", "Accusefive"),
+        listOf("TWICE", "트와이스"),
+        listOf("HWASA", "화사", "華莎"),
+        listOf("IU", "아이유", "李知恩"),
+        listOf("NewJeans", "뉴진스"),
+        listOf("BLACKPINK", "블랙핑크"),
+        listOf("aespa", "에스파"),
+        listOf("IVE", "아이브"),
+        listOf("LE SSERAFIM", "르세라핌"),
+        listOf("(G)I-DLE", "여자아이들", "G-IDLE"),
+        listOf("Red Velvet", "레드벨벳"),
+        listOf("BTS", "방탄소년단", "防彈少年團"),
+        listOf("SEVENTEEN", "세븐틴"),
+        listOf("TAEYEON", "태연", "太妍", "泰妍"),
+        listOf("五月天", "Mayday"),
+        listOf("周杰倫", "Jay Chou"),
+        listOf("林俊傑", "JJ Lin"),
+        listOf("鄧紫棋", "G.E.M."),
+        listOf("蔡依林", "Jolin Tsai"),
+        listOf("田馥甄", "Hebe Tien"),
+        listOf("草東沒有派對", "No Party For Cao Dong"),
+        listOf("落日飛車", "Sunset Rollercoaster"),
+        listOf("茄子蛋", "EggPlantEgg"),
+        listOf("理想混蛋", "Bestards"),
+        listOf("麋先生", "MIXER"),
+        listOf("YOASOBI", "ヨアソビ")
     )
 
     private val ARTIST_MULTI_SPLIT = Regex("""\s*(?:/|,|、|&|feat\.?|ft\.?)\s*""", RegexOption.IGNORE_CASE)
 
+    private fun isAsciiWord(text: String): Boolean = text.all { it.code < 128 }
+
+    private fun buildAliasRegex(alias: String): Regex {
+        val escaped = Regex.escape(alias)
+        return if (isAsciiWord(alias) && alias.first().isLetterOrDigit() && alias.last().isLetterOrDigit()) {
+            Regex("""(?i)\b$escaped\b""")
+        } else {
+            Regex("""(?i)$escaped""")
+        }
+    }
+
+    private fun matchesAliasInText(text: String, alias: String): Boolean {
+        if (text.isBlank() || alias.isBlank()) return false
+        val normText = normalizeForComparison(text)
+        val normAlias = normalizeForComparison(alias)
+        if (normText.isNotEmpty() && normAlias.isNotEmpty() && normText == normAlias) return true
+        return buildAliasRegex(alias).containsMatchIn(text)
+    }
+
+    private fun replaceAliasInText(text: String, fromAlias: String, toAlias: String): String {
+        val normText = normalizeForComparison(text)
+        val normFrom = normalizeForComparison(fromAlias)
+        if (normText.isNotEmpty() && normText == normFrom) return toAlias
+        return buildAliasRegex(fromAlias).replace(text, toAlias).trim()
+    }
+
     /**
-     * Resolves a known English artist name to its canonical Traditional Chinese alias
+     * Resolves any known alias in an equivalence group to its canonical alias
      * (preserving original text if no alias applies). Also handles multi-artist strings.
      */
     fun resolveArtistAlias(rawArtist: String): String {
-        val trimmed = rawArtist.trim()
+        val trimmed = cleanArtistName(rawArtist)
         if (trimmed.isEmpty()) return ""
         var resolved = trimmed
-        for ((english, chinese) in ARTIST_ALIAS_MAP) {
-            val regex = Regex("""(?i)\b${Regex.escape(english)}\b""")
-            if (regex.containsMatchIn(resolved)) {
-                resolved = regex.replace(resolved, chinese)
+        for (group in ARTIST_ALIAS_GROUPS) {
+            val canonical = group.first()
+            for (alias in group) {
+                if (alias.equals(canonical, ignoreCase = true)) continue
+                if (matchesAliasInText(resolved, alias)) {
+                    resolved = replaceAliasInText(resolved, alias, canonical)
+                    break
+                }
             }
         }
         return resolved.trim()
     }
 
     /**
-     * Returns ordered distinct artist names to query within the same source:
-     * canonical Chinese alias first, then the original / alternate name as retry.
+     * Returns ordered distinct artist names to query across EVERY alias in the matching group:
+     * canonical alias first, original name next, then every remaining multilingual alias in the group.
      */
     fun artistSearchVariants(rawArtist: String): List<String> {
-        val trimmed = rawArtist.trim()
+        val trimmed = cleanArtistName(rawArtist)
         if (trimmed.isEmpty()) return emptyList()
         val variants = LinkedHashSet<String>()
         val resolved = resolveArtistAlias(trimmed)
         if (resolved.isNotEmpty()) variants.add(resolved)
         variants.add(trimmed)
 
-        // If the input already used the Chinese alias, also include the English name for retry.
-        for ((english, chinese) in ARTIST_ALIAS_MAP) {
-            if (trimmed.contains(chinese)) {
-                variants.add(trimmed.replace(chinese, english))
+        for (group in ARTIST_ALIAS_GROUPS) {
+            val matchedAlias = group.firstOrNull { matchesAliasInText(trimmed, it) }
+            if (matchedAlias != null) {
+                for (candidateAlias in group) {
+                    val substituted = replaceAliasInText(trimmed, matchedAlias, candidateAlias)
+                    if (substituted.isNotBlank()) variants.add(substituted)
+                    variants.add(candidateAlias)
+                }
             }
         }
         return variants.toList()
     }
 
     /**
-     * Returns all normalized (lowercased) equivalent names for an artist,
-     * including both English originals and Chinese aliases.
+     * Returns all normalized (lowercased) equivalent names for an artist across every alias
+     * in matching equivalence groups (English, Traditional/Simplified Chinese, Korean, Japanese, abbreviations).
      */
     fun artistEquivalents(rawArtist: String): Set<String> {
-        val trimmed = rawArtist.trim()
+        val trimmed = cleanArtistName(rawArtist)
         if (trimmed.isEmpty()) return emptySet()
         val set = LinkedHashSet<String>()
         fun addWithAliases(value: String) {
             val v = value.trim()
             if (v.isEmpty()) return
             set.add(v.lowercase())
-            for ((english, chinese) in ARTIST_ALIAS_MAP) {
-                val enRegex = Regex("""(?i)\b${Regex.escape(english)}\b""")
-                if (enRegex.containsMatchIn(v)) {
-                    set.add(enRegex.replace(v, chinese).trim().lowercase())
-                    set.add(chinese.lowercase())
-                    set.add(english.lowercase())
-                }
-                if (v.contains(chinese)) {
-                    set.add(v.replace(chinese, english).trim().lowercase())
-                    set.add(chinese.lowercase())
-                    set.add(english.lowercase())
+            for (group in ARTIST_ALIAS_GROUPS) {
+                val matchedAlias = group.firstOrNull { matchesAliasInText(v, it) }
+                if (matchedAlias != null) {
+                    for (alias in group) {
+                        set.add(alias.lowercase())
+                        val substituted = replaceAliasInText(v, matchedAlias, alias)
+                        if (substituted.isNotBlank()) set.add(substituted.lowercase())
+                    }
                 }
             }
         }
@@ -793,25 +1188,28 @@ object MultiSourceLyricsProvider {
     }
 
     /**
-     * Applies artist alias substitutions inside a free-text search query
-     * (e.g. "Amazing Show 捲菸" -> "美秀集團 捲菸").
+     * Applies canonical artist alias substitutions inside a free-text search query
+     * (e.g. "Amazing Show 捲菸" -> "美秀集團 捲菸", "Girls' Generation Gee" -> "少女時代 Gee").
      */
     fun applyArtistAliasInQuery(rawQuery: String): String {
         val trimmed = rawQuery.trim()
         if (trimmed.isEmpty()) return ""
         var updated = trimmed
-        for ((english, chinese) in ARTIST_ALIAS_MAP) {
-            val regex = Regex("""(?i)\b${Regex.escape(english)}\b""")
-            if (regex.containsMatchIn(updated)) {
-                updated = regex.replace(updated, chinese)
+        for (group in ARTIST_ALIAS_GROUPS) {
+            val canonical = group.first()
+            for (alias in group) {
+                if (alias.equals(canonical, ignoreCase = true)) continue
+                if (matchesAliasInText(updated, alias)) {
+                    updated = replaceAliasInText(updated, alias, canonical)
+                    break
+                }
             }
         }
         return updated.trim()
     }
 
     /**
-     * Ordered query variants for free-text search:
-     * alias-applied cleaned query first, then original/cleaned variants as fallback.
+     * Ordered query variants for free-text search expanding ALL aliases in matching groups.
      */
     fun queryVariantsForSearch(rawQuery: String): List<String> {
         val trimmed = rawQuery.trim()
@@ -824,12 +1222,22 @@ object MultiSourceLyricsProvider {
         if (aliasedRaw.isNotBlank()) variants.add(aliasedRaw)
         if (cleaned.isNotBlank()) variants.add(cleaned)
         variants.add(trimmed)
-        // If user searched with a Chinese alias, add English fallback too
-        for ((english, chinese) in ARTIST_ALIAS_MAP) {
-            if (cleaned.contains(chinese)) variants.add(cleaned.replace(chinese, english))
-            if (trimmed.contains(chinese)) variants.add(trimmed.replace(chinese, english))
+
+        for (group in ARTIST_ALIAS_GROUPS) {
+            val matchedInClean = group.firstOrNull { matchesAliasInText(cleaned, it) }
+            if (matchedInClean != null) {
+                for (alias in group) {
+                    variants.add(replaceAliasInText(cleaned, matchedInClean, alias))
+                }
+            }
+            val matchedInRaw = group.firstOrNull { matchesAliasInText(trimmed, it) }
+            if (matchedInRaw != null) {
+                for (alias in group) {
+                    variants.add(replaceAliasInText(trimmed, matchedInRaw, alias))
+                }
+            }
         }
-        return variants.toList()
+        return variants.filter { it.isNotBlank() }.toList()
     }
 
     fun scoreCandidateMatchPublic(

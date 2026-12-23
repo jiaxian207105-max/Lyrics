@@ -14,17 +14,15 @@ import android.net.Uri
 import android.util.LruCache
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONObject
-import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 /**
- * Multi-source album cover loader:
- * 1. Direct MediaMetadata / Notification bitmap or URI (content://, file://, http(s)://)
- * 2. Online iTunes Search API high-res (600x600) artwork lookup
- * 3. Deterministic atmospheric vinyl artwork fallback so Live Notification & iOS Classic
- *    background always receive a crisp, colorful cover Bitmap even offline.
+ * Album cover loader strictly sourced from:
+ * 1. Direct MediaSession / Playback Notification artwork bitmap or URI (content://, file://)
+ * 2. Spotify Web API track album.images HTTPS URI
+ * Online cover search (iTunes / Deezer / NetEase) is intentionally disabled so mismatched
+ * variety-show or compilation covers are never fetched. Returns null when unavailable.
  */
 object CoverArtFetcher {
 
@@ -233,22 +231,8 @@ object CoverArtFetcher {
             }
         }
 
-        // 4. Multi-source online high-res artwork lookup (skip built-in demo artists)
-        val isDemoTrack = artist.contains("詞韻示範") || artist == "Velvet Horizon" || artist == "林間微風"
-        if (!isDemoTrack && title.isNotBlank()) {
-            val fetchedOnline = fetchFromItunesApi(title, artist)
-                ?: fetchFromDeezerApi(title, artist)
-                ?: fetchFromNetEaseApi(title, artist)
-            if (fetchedOnline != null && !isLikelyPlaceholderArtwork(fetchedOnline)) {
-                val scaled = scaleDownIfNeeded(fetchedOnline)
-                memoryCache.put(key, scaled)
-                rememberTrackSignature(key, scaled)
-                return scaled
-            }
-        }
-
-        // 5. Fallback directly to the player's original cover bitmap or URI when online/fresh lookup fails
-        // (e.g. offline, missing online match, or tracks sharing the same album cover).
+        // 4. Fallback directly to the player's original cover bitmap or URI when fresh lookup
+        // skipped a shared-album cover (e.g., adjacent tracks from the same album).
         // Intentionally NOT stored in memoryCache or recentTrackSignatures so future fetches retry cleanly.
         if (fallbackOriginalBitmap != null && !fallbackOriginalBitmap.isRecycled &&
             !isLikelyPlaceholderArtwork(fallbackOriginalBitmap)
@@ -263,8 +247,8 @@ object CoverArtFetcher {
             }
         }
 
-        // 6. No genuine cover found anywhere — return null so UI displays a clean generic music icon
-        // instead of a fabricated gradient/vinyl placeholder.
+        // 5. No notification/MediaSession or Spotify album artwork present — return null so UI
+        // displays a clean placeholder without querying online cover search engines.
         return null
     }
 
@@ -281,158 +265,7 @@ object CoverArtFetcher {
         }.getOrNull()
     }
 
-    private fun fetchFromItunesApi(title: String, artist: String): Bitmap? {
-        val cleanTitle = cleanSearchTerm(title)
-        val cleanArtist = cleanSearchTerm(artist)
-        val attempts = listOf(
-            "$cleanTitle $cleanArtist".trim() to "TW",
-            "$cleanTitle $cleanArtist".trim() to "",
-            cleanTitle to "TW"
-        ).filter { it.first.isNotBlank() }.distinct()
 
-        for ((term, country) in attempts) {
-            val url = buildString {
-                append("https://itunes.apple.com/search?term=")
-                append(URLEncoder.encode(term, "UTF-8"))
-                append("&media=music&entity=song&limit=8")
-                if (country.isNotBlank()) append("&country=$country")
-            }
-            val artworkUrl = runCatching {
-                val bodyStr = executeGet(url) ?: return@runCatching null
-                val json = JSONObject(bodyStr)
-                val results = json.optJSONArray("results") ?: return@runCatching null
-                var bestScore = -1
-                var bestUrl: String? = null
-                for (i in 0 until results.length()) {
-                    val item = results.optJSONObject(i) ?: continue
-                    val trackName = item.optString("trackName")
-                    val artistName = item.optString("artistName")
-                    val url100 = item.optString("artworkUrl100")
-                    if (url100.isBlank()) continue
-                    val score = scoreMatch(cleanTitle, cleanArtist, trackName, artistName)
-                    if (score > bestScore && (score >= 2 || (term == "$cleanTitle $cleanArtist".trim() && i == 0))) {
-                        bestScore = score
-                        bestUrl = url100
-                            .replace("100x100bb", "600x600bb")
-                            .replace("100x100", "600x600")
-                    }
-                }
-                bestUrl
-            }.getOrNull()
-
-            if (!artworkUrl.isNullOrBlank()) {
-                downloadBitmap(artworkUrl)?.let { return it }
-            }
-        }
-        return null
-    }
-
-    private fun fetchFromDeezerApi(title: String, artist: String): Bitmap? {
-        return runCatching {
-            val cleanTitle = cleanSearchTerm(title)
-            val cleanArtist = cleanSearchTerm(artist)
-            val query = "$cleanTitle $cleanArtist".trim()
-            val encoded = URLEncoder.encode(query, "UTF-8")
-            val bodyStr = executeGet("https://api.deezer.com/search?q=$encoded&limit=8") ?: return@runCatching null
-            val data = JSONObject(bodyStr).optJSONArray("data") ?: return@runCatching null
-            var bestScore = -1
-            var bestUrl: String? = null
-            for (i in 0 until data.length()) {
-                val item = data.optJSONObject(i) ?: continue
-                val trackName = item.optString("title")
-                val artistName = item.optJSONObject("artist")?.optString("name").orEmpty()
-                val album = item.optJSONObject("album") ?: continue
-                val coverUrl = album.optString("cover_big")
-                    .ifBlank { album.optString("cover_medium") }
-                    .ifBlank { album.optString("cover") }
-                if (coverUrl.isBlank()) continue
-                val score = scoreMatch(cleanTitle, cleanArtist, trackName, artistName)
-                if (score > bestScore && (score >= 2 || i == 0)) {
-                    bestScore = score
-                    bestUrl = coverUrl
-                }
-            }
-            bestUrl?.let { downloadBitmap(it) }
-        }.getOrNull()
-    }
-
-    private fun fetchFromNetEaseApi(title: String, artist: String): Bitmap? {
-        return runCatching {
-            val cleanTitle = cleanSearchTerm(title)
-            val cleanArtist = cleanSearchTerm(artist)
-            val query = "$cleanTitle $cleanArtist".trim()
-            val encoded = URLEncoder.encode(query, "UTF-8")
-            val bodyStr = executeGet(
-                url = "https://music.163.com/api/search/get/web?s=$encoded&type=1&limit=8",
-                referer = "https://music.163.com/"
-            ) ?: return@runCatching null
-            val songs = JSONObject(bodyStr).optJSONObject("result")?.optJSONArray("songs") ?: return@runCatching null
-            var bestScore = -1
-            var bestUrl: String? = null
-            for (i in 0 until songs.length()) {
-                val song = songs.optJSONObject(i) ?: continue
-                val trackName = song.optString("name")
-                val artistsArr = song.optJSONArray("artists")
-                val artistName = buildString {
-                    if (artistsArr != null) {
-                        for (a in 0 until artistsArr.length()) {
-                            if (a > 0) append(" ")
-                            append(artistsArr.optJSONObject(a)?.optString("name").orEmpty())
-                        }
-                    }
-                }
-                val picUrl = song.optJSONObject("album")?.optString("picUrl").orEmpty()
-                if (picUrl.isBlank()) continue
-                val score = scoreMatch(cleanTitle, cleanArtist, trackName, artistName)
-                if (score > bestScore && (score >= 2 || i == 0)) {
-                    bestScore = score
-                    val httpsUrl = picUrl.replaceFirst("http://", "https://")
-                    bestUrl = if (httpsUrl.contains("?")) httpsUrl else "$httpsUrl?param=500y500"
-                }
-            }
-            bestUrl?.let { downloadBitmap(it) }
-        }.getOrNull()
-    }
-
-    private fun cleanSearchTerm(raw: String): String {
-        return raw
-            .replace(Regex("\\s*\\([^)]*(?:feat\\.|ft\\.|remaster|live|ver\\.|version|official)[^)]*\\)", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("\\s*\\[[^]]*]"), "")
-            .replace(Regex("\\s+-\\s+.*$"), "")
-            .trim()
-    }
-
-    private fun scoreMatch(targetTitle: String, targetArtist: String, candTitle: String, candArtist: String): Int {
-        val tt = targetTitle.lowercase().trim()
-        val ta = targetArtist.lowercase().trim()
-        val ct = candTitle.lowercase().trim()
-        val ca = candArtist.lowercase().trim()
-        var score = 0
-        when {
-            ct == tt -> score += 4
-            ct.contains(tt) || tt.contains(ct) -> score += 2
-        }
-        if (ta.isNotBlank()) {
-            when {
-                ca == ta -> score += 4
-                ca.contains(ta) || ta.contains(ca) -> score += 2
-            }
-        }
-        return score
-    }
-
-    private fun executeGet(url: String, referer: String? = null): String? {
-        val builder = Request.Builder()
-            .url(url)
-            .header("User-Agent", "Mozilla/5.0 (Android) LyricFlow/1.0")
-        if (!referer.isNullOrBlank()) {
-            builder.header("Referer", referer)
-        }
-        return client.newCall(builder.build()).execute().use { resp ->
-            if (!resp.isSuccessful) return@use null
-            resp.body?.string()
-        }
-    }
 
     private fun downloadBitmap(url: String): Bitmap? {
         return runCatching {

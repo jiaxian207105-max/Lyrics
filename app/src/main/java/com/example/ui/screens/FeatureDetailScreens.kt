@@ -16,7 +16,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -326,7 +325,7 @@ fun LiveActivityPreviewCard(
                         }
                     }
                     Column {
-                        Text(
+                        com.example.ui.components.EdgeFadingMarqueeText(
                             text = pillText,
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontFamily = lyricFontFamily,
@@ -334,23 +333,17 @@ fun LiveActivityPreviewCard(
                                 fontSize = 13.sp
                             ),
                             color = Color(0xFFFFF1E0),
-                            maxLines = 1,
-                            modifier = Modifier
-                                .widthIn(max = 240.dp)
-                                .basicMarquee(iterations = Int.MAX_VALUE)
+                            modifier = Modifier.widthIn(max = 240.dp)
                         )
                         if (pillTranslation != null) {
-                            Text(
+                            com.example.ui.components.EdgeFadingMarqueeText(
                                 text = pillTranslation,
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontFamily = lyricFontFamily,
                                     fontSize = 11.sp
                                 ),
                                 color = Color.White.copy(alpha = 0.68f),
-                                maxLines = 1,
-                                modifier = Modifier
-                                    .widthIn(max = 240.dp)
-                                    .basicMarquee(iterations = Int.MAX_VALUE)
+                                modifier = Modifier.widthIn(max = 240.dp)
                             )
                         }
                     }
@@ -906,8 +899,8 @@ fun PipPreviewFrame(
         ) { mode ->
             val aspect = when (mode) {
                 PipStyleMode.FLOATING_BAR -> 2.45f
-                PipStyleMode.COMPACT_CARD -> 1.85f
-                PipStyleMode.VINYL_CARD -> 1.75f
+                PipStyleMode.COMPACT_CARD -> 1.95f
+                PipStyleMode.VINYL_CARD -> 1.85f
                 PipStyleMode.FULL_LYRICS_CARD -> 1.38f
             }
             val radius = prefs.pipCornerRadiusDp.coerceIn(0f, 32f).dp
